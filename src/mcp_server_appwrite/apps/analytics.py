@@ -329,10 +329,16 @@ def _events(
     span: Range,
     filters: list[dict[str, Any]],
 ) -> None:
+    # The event is this panel's own filter: an eventName filter names the event
+    # to open, and the ranking reads every event under the other filters.
     others = [each for each in filters if each["attribute"] != "eventName"]
+    named = next(
+        (each["values"][0] for each in filters if each["attribute"] == "eventName"),
+        None,
+    )
     ranked = metrics(window, others, dimensions=["eventName"], limit=25)
     custom = [row for row in ranked if row.get("value") not in VIEWS]
-    event = arguments.get("event") or (custom[0]["value"] if custom else None)
+    event = arguments.get("event") or named or (custom[0]["value"] if custom else None)
     data["events"] = _rows(ranked, None, "eventName", by="events")
     data["event"] = event
     if not event:
@@ -524,7 +530,10 @@ def _fill(
 
 def _has_traffic(data: dict[str, Any]) -> bool:
     totals = data.get("totals") or {}
-    return bool(totals.get("visitors") or totals.get("events"))
+    # Pageviews without a custom event are still traffic: the events panel
+    # ranks them and says no custom event has been sent.
+    ranked = (data.get("events") or {}).get("rows")
+    return bool(totals.get("visitors") or totals.get("events") or ranked)
 
 
 def _floor(moment: datetime, step: timedelta) -> datetime:

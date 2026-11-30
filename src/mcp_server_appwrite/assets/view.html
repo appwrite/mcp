@@ -1590,6 +1590,12 @@ details.headers td { height: 32px; max-width: none; white-space: normal; overflo
     if (data && data.view === "analytics" && ui.lastText) tellModel(ui.lastText);
   }
 
+  // Panels share their filters; the event the events panel opened is its own.
+  function sharedFilters() {
+    const filters = (data.filters || []).filter((each) => !(data.panel === "events" && each.attribute === "eventName"));
+    return filters.length ? filters.map((each) => ({ attribute: each.attribute, method: each.method, value: each.values[0] })) : undefined;
+  }
+
   function addFilter(attribute, value) {
     const filters = (data.filters || []).filter((each) => each.attribute !== attribute);
     if (filters.length >= MAX_ANALYTICS_FILTERS) { flash("Analytics takes at most 10 filters.", "danger"); return; }
@@ -1648,7 +1654,7 @@ details.headers td { height: 32px; max-width: none; white-space: normal; overflo
     const tabs = el("div", { className: "tabs", role: "tablist", "aria-label": "Panel" },
       ANALYTICS_PANELS.map(([value, text]) => el("button", {
         type: "button", role: "tab", "aria-selected": data.panel === value ? "true" : "false", disabled: Boolean(ui.busy),
-        onclick: () => { if (data.panel !== value) analyticsReload({ panel: value, event: undefined, prop: undefined, filters: value === "events" ? undefined : analyticsArgs().filters }, "Loading…"); },
+        onclick: () => { if (data.panel !== value) analyticsReload({ panel: value, event: undefined, prop: undefined, filters: sharedFilters() }, "Loading…"); },
       }, text)));
     const filters = (data.filters || []).length ? el("div", { className: "filters", "aria-label": "Filters" },
       el("span", { className: "muted" }, "Filtered to"),

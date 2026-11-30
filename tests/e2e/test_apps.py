@@ -204,6 +204,15 @@ def setUpModule() -> None:
             "$createdAt": day(20),
             "firstAccessedAt": day(20),
         },
+        "blog": {
+            "$id": "blog",
+            "name": "Blog",
+            "domain": "blog.example.dev",
+            "type": "web",
+            "enabled": True,
+            "$createdAt": day(5),
+            "firstAccessedAt": day(5),
+        },
         "landing": {
             "$id": "landing",
             "name": "Landing",
@@ -236,6 +245,8 @@ def setUpModule() -> None:
             hit(3 * hour, "pageview", page="/docs/auth", **gpt),
             hit(2 * hour, "pageview", page="/", **search),
             hit(2 * hour, "pageview", page="/pricing", **search),
+            hit(2 * hour, "cta_click", page="/", props={"button": "hero"}, **search),
+            hit(2 * hour, "cta_click", page="/", props={"button": "nav"}, **search),
             hit(
                 2 * hour,
                 "signup",
@@ -248,6 +259,10 @@ def setUpModule() -> None:
             hit(hour, "pageview", visitor="v2", session="s2", page="/"),
         ]
     }
+    # Pageviews, but no custom event yet.
+    project.hits["blog"] = [
+        hit(hour, "pageview", visitor="b1", session="b1", page="/hello")
+    ]
     cloud.grant(TOKEN, {PROJECT}, SCOPES | APPS_SCOPES)
 
 
@@ -975,10 +990,38 @@ class AppsFlow(unittest.TestCase):
         events = self.call("appwrite_show", {**show, "panel": "events"})
         data = events["structuredContent"]
         # The most frequent custom event and its first prop open by default.
+        self.assertEqual((data["event"], data["prop"]), ("cta_click", "button"))
+        self.assertEqual(data["totals"], {"events": 2, "visitors": 1, "users": 0})
+
+        # An eventName filter names the event to open; other filters stay.
+        signup = self.call(
+            "appwrite_show",
+            {
+                **show,
+                "panel": "events",
+                "filters": [
+                    {"attribute": "eventName", "value": "signup"},
+                    {"attribute": "channel", "value": "search"},
+                ],
+            },
+        )
+        data = signup["structuredContent"]
         self.assertEqual((data["event"], data["prop"]), ("signup", "plan"))
         self.assertEqual(data["totals"], {"events": 1, "visitors": 1, "users": 1})
         self.assertEqual(data["values"]["rows"][0]["value"], "pro")
-        self.assertIn("signup by plan: pro 1.", events["content"][0]["text"])
+        self.assertEqual(
+            {(each["attribute"], each["values"][0]) for each in data["filters"]},
+            {("eventName", "signup"), ("channel", "search")},
+        )
+        self.assertIn("signup by plan: pro 1.", signup["content"][0]["text"])
+
+        # Pageviews without a custom event are traffic, not a quiet range.
+        blog = self.call(
+            "appwrite_show", {**show, "property_id": "blog", "panel": "events"}
+        )
+        data = blog["structuredContent"]
+        self.assertEqual((data["state"], data["event"]), ("ready", None))
+        self.assertEqual(data["events"]["rows"][0]["value"], "pageview")
 
         # A property that never received an event is an install check.
         landing = self.call("appwrite_show", {**show, "property_id": "landing"})
