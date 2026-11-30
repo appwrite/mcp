@@ -54,6 +54,7 @@ EXECUTIONS = 30
 BUCKET = "photos"
 PHOTOS = 30
 USERS = 27
+PROPERTY = "docs"
 SECRETS = (
     "argon2",
     "c2FsdA",
@@ -179,6 +180,89 @@ def setUpModule() -> None:
         "files.storage": {day(0): 3_200_000},
         "functions": {day(0): 3},
     }
+    now = datetime.datetime.now(datetime.UTC)
+
+    def hit(back: datetime.timedelta, name: str, **values: Any) -> dict[str, Any]:
+        return {
+            "time": (now - back).isoformat(),
+            "name": name,
+            "trafficType": "human",
+            "botName": "",
+            "botCategory": "",
+            "channel": "direct",
+            **values,
+        }
+
+    hour = datetime.timedelta(hours=1)
+    project.analytics = {
+        PROPERTY: {
+            "$id": PROPERTY,
+            "name": "Docs",
+            "domain": "docs.example.dev",
+            "type": "web",
+            "enabled": True,
+            "$createdAt": day(20),
+            "firstAccessedAt": day(20),
+        },
+        "blog": {
+            "$id": "blog",
+            "name": "Blog",
+            "domain": "blog.example.dev",
+            "type": "web",
+            "enabled": True,
+            "$createdAt": day(5),
+            "firstAccessedAt": day(5),
+        },
+        "landing": {
+            "$id": "landing",
+            "name": "Landing",
+            "domain": "launch.example.dev",
+            "type": "web",
+            "enabled": True,
+            "$createdAt": day(0),
+            "firstAccessedAt": "",
+        },
+    }
+    search = {"visitor": "v1", "session": "s1", "channel": "search"}
+    gpt = {
+        "visitor": "v3",
+        "session": "s3",
+        "trafficType": "bot",
+        "botName": "GPTBot",
+        "botCategory": "ai crawler",
+    }
+    project.hits = {
+        PROPERTY: [
+            # The previous week: one visitor.
+            hit(
+                datetime.timedelta(days=8),
+                "pageview",
+                visitor="v0",
+                session="s0",
+                page="/",
+            ),
+            hit(3 * hour, "pageview", page="/docs", **gpt),
+            hit(3 * hour, "pageview", page="/docs/auth", **gpt),
+            hit(2 * hour, "pageview", page="/", **search),
+            hit(2 * hour, "pageview", page="/pricing", **search),
+            hit(2 * hour, "cta_click", page="/", props={"button": "hero"}, **search),
+            hit(2 * hour, "cta_click", page="/", props={"button": "nav"}, **search),
+            hit(
+                2 * hour,
+                "signup",
+                page="/pricing",
+                userId="u1",
+                props={"plan": "pro"},
+                **search,
+            ),
+            # A bounce.
+            hit(hour, "pageview", visitor="v2", session="s2", page="/"),
+        ]
+    }
+    # Pageviews, but no custom event yet.
+    project.hits["blog"] = [
+        hit(hour, "pageview", visitor="b1", session="b1", page="/hello")
+    ]
     cloud.grant(TOKEN, {PROJECT}, SCOPES | APPS_SCOPES)
 
 
@@ -821,13 +905,143 @@ class AppsFlow(unittest.TestCase):
         self.assertTrue(refused["isError"])
         self.assertIn("limit_history_exceeded", refused["content"][0]["text"])
 
+    def test_analytics_view_shows_a_property(self):
+        show = {"view": "analytics", "project_id": PROJECT, "property_id": PROPERTY}
+        result = self.call("appwrite_show", show)
+        self.assertFalse(result.get("isError"), result)
+        data = result["structuredContent"]
+        self.assertEqual(data["view"], "analytics")
+        self.assertEqual(
+            (data["panel"], data["range"], data["state"]), ("overview", "7d", "ready")
+        )
+        # The property, both totals, both series, the split and one breakdown.
+        self.assertEqual(data["calls"], 7)
+        self.assertEqual(data["totals"]["visitors"], 3)
+        self.assertEqual(data["totals"]["pageviews"], 5)
+        self.assertEqual(data["totals"]["visits"], 3)
+        self.assertAlmostEqual(data["totals"]["bounceRate"], 100 / 3)
+        self.assertEqual(data["change"]["visitors"], 200.0)
+        self.assertEqual(data["split"]["human"]["visitors"], 2)
+        self.assertEqual(data["split"]["bot"]["visitors"], 1)
+        self.assertEqual(len(data["times"]), 7)
+        self.assertEqual(sum(data["series"]["pageviews"]), 5)
+        # Days without traffic are zeros, so the chart keeps its shape.
+        self.assertEqual(data["series"]["visitors"][:5], [0, 0, 0, 0, 0])
+        self.assertEqual(
+            [(row["value"], row["visitors"]) for row in data["breakdown"]["rows"]],
+            [("direct", 2), ("search", 1)],
+        )
+        text = result["content"][0]["text"]
+        self.assertIn(
+            "Analytics for Docs (docs, docs.example.dev) over the last 7d", text
+        )
+        self.assertIn("Visitors 3 (+200% vs the previous 7d)", text)
+        self.assertIn("Humans 2 visitors, bots 1 (included in the totals).", text)
+        self.assertIn("Channels: direct 2, search 1.", text)
+
+        # An event filter is refused by the totals row: the view counts
+        # visitors from the human/bot split and leaves visit metrics out.
+        signup = self.call(
+            "appwrite_show",
+            {**show, "filters": [{"attribute": "eventName", "value": "signup"}]},
+        )
+        self.assertFalse(signup.get("isError"), signup)
+        data = signup["structuredContent"]
+        self.assertEqual(data["calls"], 6)
+        self.assertEqual(data["totals"]["visitors"], 1)
+        self.assertEqual(data["totals"]["events"], 1)
+        self.assertIsNone(data["totals"]["visits"])
+        self.assertIn(
+            "aren't available with a page, event, user or prop filter",
+            data["unavailable"][0],
+        )
+
+        # Entry pages filtered on trafficType fail on Appwrite; the view shows pages.
+        human = self.call(
+            "appwrite_show",
+            {
+                **show,
+                "dimension": "entryPage",
+                "filters": [{"attribute": "trafficType", "value": "human"}],
+            },
+        )
+        self.assertFalse(human.get("isError"), human)
+        self.assertEqual(human["structuredContent"]["breakdown"]["dimension"], "page")
+        self.assertIn(
+            "Entry pages can't be combined",
+            human["structuredContent"]["unavailable"][0],
+        )
+        entry = self.call("appwrite_show", {**show, "dimension": "entryPage"})
+        rows = entry["structuredContent"]["breakdown"]
+        self.assertFalse(rows["filterable"])
+        self.assertEqual(rows["rows"][0]["value"], "/")
+
+        agents = self.call("appwrite_show", {**show, "panel": "agents", "range": "24h"})
+        data = agents["structuredContent"]
+        self.assertEqual(data["interval"], "1h")
+        self.assertEqual(len(data["times"]), 24)
+        self.assertEqual(sum(data["series"]["bots"]), 1)
+        self.assertEqual(data["agents"]["rows"][0]["value"], "GPTBot")
+        self.assertEqual(data["categories"]["rows"][0]["value"], "ai crawler")
+        self.assertEqual(
+            {row["value"] for row in data["pages"]["rows"]}, {"/docs", "/docs/auth"}
+        )
+
+        events = self.call("appwrite_show", {**show, "panel": "events"})
+        data = events["structuredContent"]
+        # The most frequent custom event and its first prop open by default.
+        self.assertEqual((data["event"], data["prop"]), ("cta_click", "button"))
+        self.assertEqual(data["totals"], {"events": 2, "visitors": 1, "users": 0})
+
+        # An eventName filter names the event to open; other filters stay.
+        signup = self.call(
+            "appwrite_show",
+            {
+                **show,
+                "panel": "events",
+                "filters": [
+                    {"attribute": "eventName", "value": "signup"},
+                    {"attribute": "channel", "value": "search"},
+                ],
+            },
+        )
+        data = signup["structuredContent"]
+        self.assertEqual((data["event"], data["prop"]), ("signup", "plan"))
+        self.assertEqual(data["totals"], {"events": 1, "visitors": 1, "users": 1})
+        self.assertEqual(data["values"]["rows"][0]["value"], "pro")
+        self.assertEqual(
+            {(each["attribute"], each["values"][0]) for each in data["filters"]},
+            {("eventName", "signup"), ("channel", "search")},
+        )
+        self.assertIn("signup by plan: pro 1.", signup["content"][0]["text"])
+
+        # Pageviews without a custom event are traffic, not a quiet range.
+        blog = self.call(
+            "appwrite_show", {**show, "property_id": "blog", "panel": "events"}
+        )
+        data = blog["structuredContent"]
+        self.assertEqual((data["state"], data["event"]), ("ready", None))
+        self.assertEqual(data["events"]["rows"][0]["value"], "pageview")
+
+        # A property that never received an event is an install check.
+        landing = self.call("appwrite_show", {**show, "property_id": "landing"})
+        data = landing["structuredContent"]
+        self.assertEqual((data["state"], data["calls"]), ("install", 1))
+        self.assertIn(
+            "No event has reached this property yet", landing["content"][0]["text"]
+        )
+
+        missing = self.call("appwrite_show", {**show, "property_id": "gone"})
+        self.assertTrue(missing["isError"])
+        self.assertIn("analytics_property_not_found", missing["content"][0]["text"])
+
     def test_bad_requests_are_tool_errors(self):
         invalid = collector().count(VIEWS, view="invalid", status="error")
         files = collector().count(VIEWS, view="files", status="error")
         cases = [
             (
                 {"view": "chart"},
-                "view must be one of: table, deployment, executions, files, users, usage",
+                "view must be one of: table, deployment, executions, files, users, usage, analytics",
             ),
             (
                 {"view": "table", "project_id": PROJECT, "table_id": TABLE},
@@ -857,6 +1071,28 @@ class AppsFlow(unittest.TestCase):
             (
                 {"view": "usage", "project_id": PROJECT, "range": "1y"},
                 "range must be one of: 24h, 7d, 30d.",
+            ),
+            (
+                {"view": "analytics", "project_id": PROJECT},
+                "view=analytics needs property_id",
+            ),
+            (
+                {
+                    "view": "analytics",
+                    "project_id": PROJECT,
+                    "property_id": PROPERTY,
+                    "range": "1y",
+                },
+                "range must be one of: 24h, 7d, 30d, 90d.",
+            ),
+            (
+                {
+                    "view": "analytics",
+                    "project_id": PROJECT,
+                    "property_id": PROPERTY,
+                    "filters": [{"attribute": "entryPage", "value": "/"}],
+                },
+                "Can't filter on 'entryPage'",
             ),
         ]
         for arguments, error in cases:

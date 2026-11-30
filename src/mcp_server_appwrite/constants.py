@@ -5,6 +5,7 @@ from __future__ import annotations
 from importlib import metadata as importlib_metadata
 from pathlib import Path
 
+from appwrite_console.models.analytics_property import AnalyticsProperty
 from appwrite_console.models.bucket import Bucket
 from appwrite_console.models.database import Database
 from appwrite_console.models.function import Function
@@ -50,6 +51,7 @@ VALIDATION_SERVICE_ORDER = (
     "messaging",
     "locale",
     "avatars",
+    "analytics",
 )
 
 # Service modules in the Appwrite SDK to skip (none by default — every service the
@@ -183,6 +185,11 @@ SERVICE_PROBES = {
         "path": "/sites",
         "items_key": "sites",
         "model": Site,
+    },
+    "analytics": {
+        "path": "/analytics/properties",
+        "items_key": "properties",
+        "model": AnalyticsProperty,
     },
     "messaging": {
         "path": "/messaging/messages",

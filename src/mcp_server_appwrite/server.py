@@ -434,6 +434,8 @@ def _validate_service(service: Service) -> None:
             service.service.list()
         case "storage":
             service.service.list_buckets()
+        case "analytics":
+            service.service.list_properties()
         case "messaging":
             service.service.list_messages()
         case "locale":
