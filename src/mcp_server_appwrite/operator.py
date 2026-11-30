@@ -207,8 +207,11 @@ class Operator:
         """The exposed tools, with the MCP Apps view tools when ``apps``."""
         return [public.tool for public in self._tools(apps).values()]
 
-    def has_public_tool(self, name: str, *, apps: bool = False) -> bool:
-        return name in self._tools(apps)
+    def has_public_tool(self, name: str) -> bool:
+        """Whether ``name`` is a tool this server runs. The view tools are
+        among them for every client: a view's own calls reach the server
+        through its host."""
+        return name in self._tools(apps=True)
 
     def approval(self, name: str, arguments: dict[str, Any]) -> str | None:
         """What to ask the user before this public call runs, when it is a write
@@ -518,15 +521,13 @@ class Operator:
             )
         ]
 
-    def read_resource(
-        self, uri: str, *, apps: bool = False
-    ) -> list[ReadResourceContents]:
+    def read_resource(self, uri: str) -> list[ReadResourceContents]:
         parsed = urlparse(uri)
 
         if uri == CATALOG_URI:
             return [ReadResourceContents(self._cached_catalog_json, "application/json")]
 
-        if apps and view_resource.serves(uri):
+        if view_resource.serves(uri):
             return [view_resource.read()]
 
         if (
