@@ -22,7 +22,7 @@ flowchart LR
 
     subgraph CAT[Internal catalog — authentication-aware]
         direction LR
-        K[OAuth: 44 services / 1120 tools<br/>API key: 29 services / 740 tools]
+        K[OAuth: 44 services / 1120 tools<br/>API key: 30 services / 747 tools]
     end
 
     CT -->|large output| R[(MCP resource<br/>preview + URI)]
@@ -92,8 +92,9 @@ operate on it for the rest of the session.
   `appwrite-console` 0.19.0. This adds console control-plane services including
   projects, organizations, domains, migrations, dedicated databases, usage, VCS,
   vectors, WAF, notifications, and regions.
-- **API-key stdio** deliberately registers only the 740 project-key-compatible
-  methods across 29 services. It includes the new DocumentsDB, VectorsDB, and
-  text-embeddings APIs, while console administration methods remain hidden.
+- **API-key stdio** deliberately registers only the 747 project-key-compatible
+  methods across 30 services. It includes the new DocumentsDB, VectorsDB,
+  text-embeddings and Analytics APIs, while console administration methods
+  remain hidden.
 - **Registration** remains SDK-driven, with the authentication profile policy
   applied while the internal catalog is built.

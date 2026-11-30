@@ -1295,8 +1295,8 @@ class ServerHelperTests(unittest.TestCase):
         service_names = {service.service_name for service in manager.services}
         tool_names = {tool.name for tool in manager.get_all_tools()}
 
-        self.assertEqual(len(manager.services), 29)
-        self.assertEqual(len(tool_names), 740)
+        self.assertEqual(len(manager.services), 30)
+        self.assertEqual(len(tool_names), 747)
         for tool_name in (*CONSOLE_SDK_0_17_TOOLS, *CONSOLE_SDK_0_18_PROJECT_TOOLS):
             self.assertIn(tool_name, tool_names)
         for tool_name in (*CONSOLE_SDK_0_18_CONSOLE_TOOLS, *CONSOLE_SDK_0_19_TOOLS):
@@ -1308,13 +1308,13 @@ class ServerHelperTests(unittest.TestCase):
         self.assertIn("documents_db_list", tool_names)
         self.assertIn("vectors_db_list", tool_names)
         self.assertIn("embeddings_create_text_embeddings", tool_names)
+        self.assertIn("analytics_list_metrics", tool_names)
         self.assertNotIn("domains", service_names)
         self.assertNotIn("organizations", service_names)
         self.assertNotIn("documents_db_list_operations", tool_names)
         self.assertNotIn("tables_db_create_cutover", tool_names)
         self.assertNotIn("avatars_update_photo", tool_names)
         self.assertNotIn("avatars_delete_photo", tool_names)
-        self.assertNotIn("analytics", service_names)
         self.assertNotIn("growth", service_names)
         for method in (
             "create_ephemeral_project_key",

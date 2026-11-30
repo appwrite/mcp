@@ -25,6 +25,7 @@ API_KEY_SERVICES: frozenset[str] = frozenset(
         "activities",
         "advisor",
         "alerts",
+        "analytics",
         "apps",
         "avatars",
         "backups",
