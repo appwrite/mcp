@@ -12,8 +12,6 @@ and on the 2026-07-28 protocol (``clientCapabilities`` in every request's
 ``_meta``). The hosted 2025-era transport is stateless, so its ``tools/list``
 arrives without either; there the tools are offered, since a host that cannot
 render them still gets a text answer. See :func:`supported`.
-
-Apps are offered behind the ``apps`` flag (``MCP_APPS``); see :func:`enabled`.
 """
 
 from __future__ import annotations
@@ -25,8 +23,6 @@ from typing import Any
 
 from mcp.server import Server, ServerRequestContext
 from mcp.types import CLIENT_CAPABILITIES_META_KEY
-
-from .. import flags
 
 EXTENSION = "io.modelcontextprotocol/ui"
 """SEP-1865 extension identifier under ``capabilities.extensions``."""
@@ -51,11 +47,6 @@ class Origin(StrEnum):
 _origin: ContextVar[Origin] = ContextVar(
     "appwrite_mcp_apps_origin", default=Origin.MODEL
 )
-
-
-def enabled() -> bool:
-    """Whether this server offers MCP Apps."""
-    return flags.enabled(flags.APPS)
 
 
 def supported(context: ServerRequestContext[Any, Any]) -> bool:

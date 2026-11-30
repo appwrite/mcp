@@ -275,41 +275,13 @@ def tools(client: Client) -> dict[str, Any]:
     return {tool["name"]: tool for tool in response["result"]["tools"]}
 
 
-class AppsDisabledFlow(unittest.TestCase):
-    """Without the flag nothing changes, even for a host that renders apps."""
-
-    def test_nothing_is_offered(self):
-        with Server({"APPWRITE_ENDPOINT": cloud.endpoint}) as server:
-            with server.client(capabilities=UI) as client:
-                listed = tools(client)
-                self.assertNotIn("appwrite_show", listed)
-                self.assertNotIn("appwrite_view_write", listed)
-
-                _, response = client.call("server/discover")
-                extensions = response["result"]["capabilities"].get("extensions", {})
-                self.assertNotIn(EXTENSION, extensions)
-
-                status, response = client.call("resources/read", {"uri": VIEW_URI})
-                self.assertIn("error", response, status)
-
-                result = client.call(
-                    "tools/call", {"name": "appwrite_show", "arguments": {}}
-                )[1]["result"]
-                self.assertTrue(result["isError"])
-                self.assertEqual(
-                    result["content"][0]["text"], "Tool appwrite_show not found"
-                )
-
-
 class AppsFlow(unittest.TestCase):
     server: Server
     host: Client
 
     @classmethod
     def setUpClass(cls) -> None:
-        cls.server = Server(
-            {"APPWRITE_ENDPOINT": cloud.endpoint, "MCP_APPS": "1"}
-        ).__enter__()
+        cls.server = Server({"APPWRITE_ENDPOINT": cloud.endpoint}).__enter__()
         cls.host = cls.server.client(capabilities=UI)
 
     @classmethod

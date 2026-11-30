@@ -3,7 +3,7 @@
 [MCP Apps](https://modelcontextprotocol.io/extensions/apps/overview) (SEP-1865,
 extension `io.modelcontextprotocol/ui`) let a tool result render as an
 interactive view inside the chat. This server offers one view,
-`ui://appwrite/view`, behind the `apps` flag (`MCP_APPS=1`, both transports).
+`ui://appwrite/view`, on both transports.
 
 ## Surface
 
