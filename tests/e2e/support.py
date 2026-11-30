@@ -1034,6 +1034,7 @@ APPS_SCOPES = frozenset(
         "execution.read",
         "files.read",
         "users.write",
+        "analytics.read",
     }
 )
 """The scopes the MCP Apps views need on top of :data:`SCOPES`."""
@@ -1080,6 +1081,12 @@ class Project:
     usage: dict[str, dict[str, int]] = field(default_factory=dict)
     """Usage values per metric, keyed by interval start (ISO 8601), for both
     the events and the gauges API."""
+    analytics: dict[str, dict[str, Any]] = field(default_factory=dict)
+    """Analytics property models by ID."""
+    hits: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    """Analytics events per property ID: ``time``, ``name``, ``visitor``,
+    ``session`` and dimension values (``page``, ``channel``, ``trafficType``,
+    ``botCategory``, ``props``…)."""
     environments: dict[str, Project] = field(default_factory=dict)
     """The project's environments by the ID ``X-Appwrite-Environment`` names,
     each a project of its own whose ID is internal: requests reach one with
@@ -1464,6 +1471,23 @@ class Cloud:
             else:
                 need("rows.read")
             return 200, found
+        if path == "/v1/analytics/properties" and method == "GET":
+            need("analytics.read")
+            properties = list(project.analytics.values())
+            return 200, {"total": len(properties), "properties": properties}
+        if match := re.fullmatch(r"/v1/analytics/properties/([^/]+)(/metrics)?", path):
+            need("analytics.read")
+            property = project.analytics.get(match.group(1))
+            if property is None:
+                raise _Refusal(
+                    404,
+                    "analytics_property_not_found",
+                    "Analytics property with the requested ID could not be found.",
+                )
+            if not match.group(2):
+                return 200, property
+            metrics = _analytics(project.hits.get(match.group(1), []), query)
+            return 200, {"total": len(metrics), "metrics": metrics}
         if match := re.fullmatch(r"/v1/usage/(events|gauges)", path):
             start = (query.get("startAt") or [""])[0]
             metrics = [
@@ -1722,6 +1746,148 @@ def _filter(
                 if document.get(parsed["attribute"]) in parsed["values"]
             ]
     return documents
+
+
+ANALYTICS_EVENTS_ONLY = ("page", "userId", "eventName")
+"""Filters Analytics refuses on the shapes that also read its sessions table."""
+
+
+def _analytics(
+    hits: list[dict[str, Any]], query: Mapping[str, list[str]]
+) -> list[dict[str, Any]]:
+    """``listMetrics`` with Appwrite's own refusals: one dimension, never with
+    an interval, no events-only filter on the flat aggregate or an entry/exit
+    breakdown, and the server error Cloud 2.7.2 returns for an entry/exit
+    breakdown filtered on ``trafficType``."""
+    dimensions = [
+        value
+        for key, values in query.items()
+        if key.startswith("dimensions")
+        for value in values
+    ]
+    interval = (query.get("interval") or [None])[0]
+    prop = (query.get("propKey") or [""])[0]
+    limit = int((query.get("limit") or ["100"])[0])
+    start = _instant(
+        (query.get("startAt") or ["1970-01-01T00:00:00+00:00"])[0].replace(
+            "Z", "+00:00"
+        )
+    )
+    end = _instant(
+        (query.get("endAt") or ["2999-01-01T00:00:00+00:00"])[0].replace("Z", "+00:00")
+    )
+    if len(dimensions) > 1:
+        raise _Refusal(
+            400,
+            "general_argument_invalid",
+            "Invalid `dimensions` param: Value must a valid array no longer than 1 items",
+        )
+    dimension = dimensions[0] if dimensions else None
+    if dimension and interval:
+        raise _Refusal(
+            400,
+            "general_argument_invalid",
+            "A dimension breakdown and an interval cannot be combined yet.",
+        )
+    filters = [
+        json.loads(values[0])
+        for key, values in query.items()
+        if key.startswith("queries[")
+    ]
+    sessions = interval is None and dimension in (None, "entryPage", "exitPage")
+    for each in filters:
+        attribute = each["attribute"]
+        if sessions and (
+            attribute in ANALYTICS_EVENTS_ONLY or attribute.startswith("props.")
+        ):
+            raise _Refusal(
+                400,
+                "general_argument_invalid",
+                f"Filtering on attribute '{attribute}' is not supported by this response shape.",
+            )
+        if dimension in ("entryPage", "exitPage") and attribute == "trafficType":
+            raise _Refusal(500, "general_server_error", "Server Error")
+
+    def value(hit: dict[str, Any], attribute: str) -> Any:
+        if attribute == "eventName":
+            return hit["name"]
+        if attribute.startswith("props."):
+            return (hit.get("props") or {}).get(attribute[len("props.") :])
+        return hit.get(attribute, "")
+
+    def keep(hit: dict[str, Any]) -> bool:
+        for each in filters:
+            found = value(hit, each["attribute"]) in each["values"]
+            if found != (each["method"] == "equal"):
+                return False
+        return start <= _instant(hit["time"]) <= end
+
+    hits = [hit for hit in hits if keep(hit)]
+
+    def row(group: list[dict[str, Any]], **extra: Any) -> dict[str, Any]:
+        return {
+            "value": None,
+            "date": None,
+            "visitors": len({hit["visitor"] for hit in group}),
+            "sessions": len({hit["session"] for hit in group}),
+            "events": len(group),
+            "pageviews": None,
+            "users": len({hit["userId"] for hit in group if hit.get("userId")}),
+            "visits": None,
+            "bounceRate": None,
+            "visitDuration": None,
+            "viewsPerVisit": None,
+            "scrollDepth": None,
+            "engagementTime": None,
+            **extra,
+        }
+
+    def views(group: list[dict[str, Any]]) -> int:
+        return sum(1 for hit in group if hit["name"] == "pageview")
+
+    if interval:
+        step = {"1h": 13, "1d": 10}[interval]
+        buckets: dict[str, list[dict[str, Any]]] = {}
+        for hit in hits:
+            buckets.setdefault(hit["time"][:step], []).append(hit)
+        pad = {13: ":00:00.000+00:00", 10: "T00:00:00.000+00:00"}[step]
+        return [
+            row(group, date=key + pad, pageviews=views(group))
+            for key, group in sorted(buckets.items())
+        ]
+    if dimension is None:
+        visits: dict[str, list[dict[str, Any]]] = {}
+        for hit in hits:
+            visits.setdefault(hit["session"], []).append(hit)
+        bounces = sum(1 for group in visits.values() if len(group) == 1)
+        return [
+            row(
+                hits,
+                pageviews=views(hits),
+                visits=len(visits),
+                bounceRate=bounces / len(visits) * 100 if visits else 0,
+                visitDuration=0.0,
+                viewsPerVisit=views(hits) / len(visits) if visits else 0,
+            )
+        ]
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for hit in hits:
+        if dimension in ("entryPage", "exitPage"):
+            visit = [each for each in hits if each["session"] == hit["session"]]
+            key = (visit[0] if dimension == "entryPage" else visit[-1])["page"]
+        elif dimension == "props":
+            for name, found in (hit.get("props") or {}).items():
+                if not prop:
+                    groups.setdefault(name, []).append(hit)
+                elif name == prop:
+                    groups.setdefault(found, []).append(hit)
+            continue
+        else:
+            key = value(hit, dimension)
+        groups.setdefault(key, []).append(hit)
+    rows = [row(group, value=key) for key, group in groups.items()]
+    order = "events" if dimension == "eventName" else "visitors"
+    return sorted(rows, key=lambda each: -each[order])[:limit]
 
 
 def _instant(value: str) -> datetime.datetime:

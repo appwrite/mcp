@@ -31,7 +31,7 @@ from appwrite_console.query import Query
 
 from .. import telemetry
 from ..constants import SHOW_TOOL_NAME, VIEW_WRITE_TOOL_NAME
-from . import executions, files, protocol, resource, usage, users
+from . import analytics, executions, files, protocol, resource, usage, users
 
 Run = Callable[[dict[str, Any], bool], list[Any]]
 """Runs a hidden catalog tool from raw call arguments (``tool_name``,
@@ -82,6 +82,7 @@ class View(StrEnum):
     FILES = "files"
     USERS = "users"
     USAGE = "usage"
+    ANALYTICS = "analytics"
 
 
 class Views:
@@ -133,6 +134,9 @@ class Views:
         elif view == View.USAGE:
             data = usage.read(read, arguments)
             text = usage.summary(data)
+        elif view == View.ANALYTICS:
+            data = analytics.read(read, arguments)
+            text = analytics.summary(data)
         else:
             raise ValueError(f"view must be one of: {', '.join(View)}. Got {view!r}.")
         if environment_id:
@@ -336,6 +340,14 @@ def _show_tool() -> types.Tool:
             "block, verify or label them. "
             "view=usage charts a project's requests, bandwidth and executions "
             "over a range, with its users, resources and storage. "
+            "view=analytics shows an Analytics property's traffic (visitors, "
+            "pageviews, bounce rate, sources, pages, countries, devices) against "
+            "the previous period; panel=agents shows bot and AI-agent traffic and "
+            "panel=events custom events and their props. Prefer view=analytics "
+            "for questions about how traffic changed, where it comes from, what "
+            "bots read or how an event trends: it answers with the same numbers "
+            "as text and adds the chart. For a single number, call "
+            "analytics_list_metrics instead. "
             "Use it when the user wants to see or browse this data rather than "
             "reason over it; the result also carries a short text summary. Calls "
             "the Appwrite REST API."
@@ -427,8 +439,64 @@ def _show_tool() -> types.Tool:
                 },
                 "range": {
                     "type": "string",
-                    "enum": list(usage.RANGES),
-                    "description": "view=usage: how far back to chart. Defaults to 7d.",
+                    "enum": list(dict.fromkeys([*usage.RANGES, *analytics.RANGES])),
+                    "description": (
+                        "view=usage (24h, 7d, 30d) or view=analytics (24h, 7d, "
+                        "30d, 90d): how far back to chart. Defaults to 7d."
+                    ),
+                },
+                "property_id": {
+                    "type": "string",
+                    "description": "view=analytics: the Analytics property ID.",
+                },
+                "panel": {
+                    "type": "string",
+                    "enum": list(analytics.PANELS),
+                    "description": (
+                        "view=analytics: overview (default), agents (bots and AI "
+                        "agents) or events (custom events and props)."
+                    ),
+                },
+                "dimension": {
+                    "type": "string",
+                    "enum": list(analytics.DIMENSIONS),
+                    "description": (
+                        "view=analytics, panel=overview: the breakdown to open. "
+                        "Defaults to channel."
+                    ),
+                },
+                "filters": {
+                    "type": "array",
+                    "maxItems": analytics.MAX_FILTERS,
+                    "description": (
+                        "view=analytics: narrow every number to matching traffic, "
+                        'e.g. [{"attribute": "utmCampaign", "value": "launch"}] '
+                        'or [{"attribute": "trafficType", "value": "human"}]. '
+                        "attribute is a dimension or props.<key>."
+                    ),
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "attribute": {"type": "string"},
+                            "method": {
+                                "type": "string",
+                                "enum": list(analytics.METHODS),
+                            },
+                            "value": {"type": "string"},
+                        },
+                        "required": ["attribute", "value"],
+                    },
+                },
+                "event": {
+                    "type": "string",
+                    "description": (
+                        "view=analytics, panel=events: the custom event to open. "
+                        "Defaults to the most frequent one."
+                    ),
+                },
+                "prop": {
+                    "type": "string",
+                    "description": "view=analytics, panel=events: the prop key to rank.",
                 },
             },
             "required": ["view"],
