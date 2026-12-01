@@ -67,6 +67,7 @@ from .constants import (
     SERVER_WEBSITE_URL,
     TRANSPORTS,
     VALIDATION_SERVICE_ORDER,
+    ZERO_DELETE_TOOL_NAME,
 )
 from .context import (
     _normalize_sample_limit,
@@ -1466,6 +1467,9 @@ def build_mcp_server(
                         "The user did not approve this change, so it was not made. "
                         "Do not retry it unless they ask again."
                     )
+                if name == ZERO_DELETE_TOOL_NAME:
+                    # The user's approval is the confirm the tool asks the model for.
+                    arguments = {**arguments, "confirm": True}
             output = await _execute_public_tool_for_transport(
                 operator, name, arguments, transport
             )
