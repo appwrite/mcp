@@ -41,7 +41,7 @@ flowchart LR
 | `appwrite_call_write_tool` | Runs every other catalog tool (create, update, delete, upsert, unknown verbs). Requires `confirm_write=true` and a `reason`. |
 | `appwrite_search_docs` | Semantic search over Appwrite docs (conditional — see above). |
 | `appwrite_create_zero_project` | Zero mode only: creates a temporary project with no account and points the other tools at it. |
-| `appwrite_get_zero_project` | Zero mode only: status, `expiresAt` and `claimBy` of a Zero project. |
+| `appwrite_get_zero_project` | Zero mode only: status, `expiresAt`, `claimBy` and `claimLink` of this session's Zero project. |
 
 **Zero mode**: stdio started with neither `APPWRITE_PROJECT_ID` nor
 `APPWRITE_API_KEY` skips startup validation and adds the two Zero tools.

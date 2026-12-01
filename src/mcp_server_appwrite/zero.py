@@ -248,24 +248,13 @@ class Zero:
                 ),
                 description=(
                     "Get the status (active or expired), expiresAt and claimBy of "
-                    "an unclaimed Appwrite Zero project. Defaults to the project "
-                    f"{ZERO_CREATE_TOOL_NAME} created in this session, and then also "
-                    "returns its claimLink to give the user. A project "
-                    "that was claimed or deleted is reported as no longer an "
-                    "unclaimed Zero project."
+                    f"the project {ZERO_CREATE_TOOL_NAME} created in this session, "
+                    "with its claimLink to give the user. A project that was claimed "
+                    "or deleted is reported as no longer an unclaimed Zero project."
                 ),
                 input_schema={
                     "type": "object",
-                    "properties": {
-                        "zero_id": {
-                            "type": "string",
-                            "description": "Zero project ID ($id, the same as projectId). Defaults to this session's.",
-                        },
-                        "secret": {
-                            "type": "string",
-                            "description": "Claim code of a Zero project created elsewhere. Defaults to this session's.",
-                        },
-                    },
+                    "properties": {},
                     "additionalProperties": False,
                 },
             ),
@@ -278,7 +267,7 @@ class Zero:
         if name == ZERO_CREATE_TOOL_NAME:
             return self._create(arguments.get("region"))
         if name == ZERO_GET_TOOL_NAME:
-            return self._get(arguments)
+            return self._get()
         raise ValueError(f"Unknown Appwrite Zero tool {name}")
 
     def _create(self, region: Any) -> list[ToolContent]:
@@ -327,35 +316,30 @@ class Zero:
             )
         ]
 
-    def _get(self, arguments: dict[str, Any]) -> list[ToolContent]:
-        manifest = self._manifest or {}
-        zero_id = arguments.get("zero_id", arguments.get("zeroId")) or manifest.get(
-            "$id"
-        )
-        secret = arguments.get("secret") or manifest.get("secret")
-        if not zero_id or not secret:
+    def _get(self) -> list[ToolContent]:
+        manifest = self._manifest
+        if manifest is None or self._links is None:
             raise ValueError(
-                f"zero_id and secret are required until {ZERO_CREATE_TOOL_NAME} "
-                "has created a project in this session."
+                f"No Zero project yet. Call {ZERO_CREATE_TOOL_NAME} to create one."
             )
+        zero_id, secret = manifest.get("$id"), manifest.get("secret")
         try:
             status = self._request("get", f"/zero/{zero_id}", params={"secret": secret})
         except _NotFound:
-            # A uniform 404 covers claimed, deleted, unknown ID and wrong secret,
-            # so the endpoint cannot say which.
+            # A uniform 404 covers claimed and deleted, so the endpoint cannot
+            # say which.
             return [
                 types.TextContent(
                     type="text",
                     text=(
                         f"{zero_id} is no longer an unclaimed Zero project: it was "
-                        "claimed or deleted (or the ID or secret is wrong). If the "
-                        "user claimed it, it lives on in their Appwrite account."
+                        "claimed or deleted. If the user claimed it, it lives on in "
+                        "their Appwrite account."
                     ),
                 )
             ]
         visible = _visible(status)
-        if self._links is not None and zero_id == manifest.get("$id"):
-            visible["claimLink"] = self._links.claim
+        visible["claimLink"] = self._links.claim
         return [types.TextContent(type="text", text=json.dumps(visible, indent=2))]
 
     def _request(
