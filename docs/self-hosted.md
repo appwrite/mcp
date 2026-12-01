@@ -48,12 +48,18 @@ For a local Docker Appwrite instance the endpoint is typically
 Start the server with neither `APPWRITE_PROJECT_ID` nor `APPWRITE_API_KEY` and
 it boots in Zero mode. The agent calls `appwrite_create_zero_project` to get a
 temporary project (endpoint, project ID and an API key valid for 60 minutes),
-and the other tools then operate on it. Open the returned `claimUrl` and sign in
+and the other tools then operate on it. Open the returned `claimLink` and sign in
 to keep the project; an unclaimed one is deleted.
 Until then its Sites and function domains are public under a "Powered by
-Appwrite Zero" banner. Deployment preview domains open only with the returned
-`accessToken`: open `https://<domain>/__appwrite/zero?token=<accessToken>` once
-in the browser, or send it in the `X-Appwrite-Zero-Token` header.
+Appwrite Zero" banner. Deployment preview domains open through the returned
+`previewLink`, with `<domain>` replaced by the preview domain.
+
+The claim code and the preview access token never reach the agent: anyone with
+the claim code can claim the project. `claimLink` and `previewLink` point at a
+server on `127.0.0.1` that this MCP server starts, which redirects them to the
+claim page and the preview with the access token. They work only on this
+machine, while the MCP server runs; `appwrite_get_zero_project` returns
+`claimLink` again.
 
 The project is created in the nearest Appwrite Cloud region; pass `region`
 (`fra`, `nyc`, `sfo`, `sgp`, `syd`, `tor`) to pick one. `region` needs the

@@ -346,7 +346,8 @@ class ServerHelperTests(unittest.TestCase):
         # the configured-project line.
         zero = build_instructions("stdio", zero=True)
         self.assertIn("appwrite_create_zero_project", zero)
-        self.assertIn("claimUrl", zero)
+        self.assertIn("claimLink", zero)
+        self.assertNotIn("accessToken", zero)
         self.assertNotIn("configured in the server environment", zero)
         self.assertIn("configured in the server environment", stdio)
         self.assertNotIn("appwrite_create_zero_project", stdio)
@@ -2286,7 +2287,8 @@ class ZeroModeTests(unittest.TestCase):
                     "endpoint": f"http://{self.headers['Host']}/zero-region/v1",
                     "projectId": "zero-project",
                     "apiKey": "zero-key",
-                    "claimUrl": "https://cloud.appwrite.io/claim/zero1",
+                    "accessToken": "zero-preview-token",
+                    "claimUrl": "https://cloud.appwrite.io/transfer?transferId=t1&secret=zero-secret",
                     "expiresAt": "2026-10-30T01:00:00.000+00:00",
                     "claimBy": "2026-11-06T00:00:00.000+00:00",
                 }
@@ -2355,7 +2357,53 @@ class ZeroModeTests(unittest.TestCase):
 
     def test_create_points_later_tool_calls_at_the_zero_project(self):
         created = self.operator.execute_public_tool("appwrite_create_zero_project", {})
-        self.assertIn("https://cloud.appwrite.io/claim/zero1", created[0].text)
+        text = created[0].text
+        # The claim code, the claim URL that embeds it and the preview access
+        # token stay out of the model's context; loopback links stand in.
+        for hidden in ("zero-secret", "zero-preview-token", "/transfer"):
+            self.assertNotIn(hidden, text)
+        manifest = json.loads(text[text.index("{") :])
+        self.assertEqual(manifest["apiKey"], "zero-key")
+        self.assertEqual(manifest["claimBy"], "2026-11-06T00:00:00.000+00:00")
+        claim, preview = manifest["claimLink"], manifest["previewLink"]
+        self.assertIn(claim, text.split("\n")[0])
+        self.assertTrue(claim.startswith("http://127.0.0.1:"))
+        self.assertTrue(preview.endswith("/<domain>"))
+
+        claimed = httpx.get(claim)
+        self.assertEqual(claimed.status_code, 302)
+        self.assertEqual(
+            claimed.headers["location"],
+            "https://cloud.appwrite.io/transfer?transferId=t1&secret=zero-secret",
+        )
+        previewed = httpx.get(preview.replace("<domain>", "abc.appwrite.network"))
+        self.assertEqual(previewed.status_code, 302)
+        self.assertEqual(
+            previewed.headers["location"],
+            "https://abc.appwrite.network/__appwrite/zero?token=zero-preview-token",
+        )
+        for domain in (
+            "evil.test:8080",
+            "user%40evil.test",
+            "https%3A%2F%2Fevil.test",
+            "evil.test%2Fpath",
+            "localhost",
+        ):
+            with self.subTest(domain=domain):
+                refused = httpx.get(preview.replace("<domain>", domain))
+                self.assertEqual(refused.status_code, 400)
+                self.assertNotIn("location", refused.headers)
+        base, token = claim.rsplit("/", 1)
+        for path in (
+            f"{base}/wrong-{token}",
+            f"{base}/{token}/extra",
+            claim.replace("/claim/", "/other/"),
+            preview.replace(f"/{token}/", "/wrong/").replace("<domain>", "a.test"),
+        ):
+            with self.subTest(path=path):
+                missing = httpx.get(path)
+                self.assertEqual(missing.status_code, 404)
+                self.assertEqual(missing.content, b"")
 
         self.operator.execute_public_tool(
             "appwrite_call_tool", {"tool_name": "users_list"}
@@ -2373,7 +2421,9 @@ class ZeroModeTests(unittest.TestCase):
         self.assertEqual(users["headers"]["x-appwrite-key"], "zero-key")
 
     def test_status_reads_this_session_zero_project(self):
-        self.operator.execute_public_tool("appwrite_create_zero_project", {})
+        created = self.operator.execute_public_tool("appwrite_create_zero_project", {})
+        text = created[0].text
+        claim = json.loads(text[text.index("{") :])["claimLink"]
         self.zero_status[1] = {
             "$id": "zero-project",
             "secret": "zero-secret",
@@ -2382,7 +2432,10 @@ class ZeroModeTests(unittest.TestCase):
 
         result = self.operator.execute_public_tool("appwrite_get_zero_project", {})
 
-        self.assertEqual(json.loads(result[0].text)["status"], "active")
+        status = json.loads(result[0].text)
+        self.assertEqual(status["status"], "active")
+        self.assertEqual(status["claimLink"], claim)
+        self.assertNotIn("zero-secret", result[0].text)
         status = self.requests[-1]
         self.assertEqual(status["method"], "GET")
         self.assertEqual(status["path"], "/v1/zero/zero-project?secret=zero-secret")

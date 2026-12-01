@@ -102,8 +102,8 @@
       "zero": true,
       "lines": [
         "- No Appwrite project is configured. When the user needs a backend and has no Appwrite project, call appwrite_create_zero_project: it creates a free project with no account, valid for 60 minutes, and points the other tools at it.",
-        "- Always give the user the returned claimUrl and tell them to open it to keep the project; an unclaimed project is deleted.",
-        "- Until the project is claimed, its Sites and function domains are public under a Powered by Appwrite Zero banner. Deployment preview domains open only with the returned accessToken: send it in the X-Appwrite-Zero-Token header when you fetch one, and give the user https://<domain>/__appwrite/zero?token=<accessToken> to open one in a browser.",
+        "- Always give the user the returned claimLink and tell them to open it to keep the project; an unclaimed project is deleted. It opens the claim page on this machine while this server runs, and appwrite_get_zero_project returns it again.",
+        "- Until the project is claimed, its Sites and function domains are public under a Powered by Appwrite Zero banner. Deployment preview domains open through the returned previewLink: replace <domain> with the preview domain and give that link to the user; you can also fetch it yourself, since it redirects.",
         "- Use the returned endpoint, projectId and apiKey to configure the user's app or an Appwrite SDK."
       ]
     },
