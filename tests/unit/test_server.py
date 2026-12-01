@@ -12,6 +12,7 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.parse
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -2262,6 +2263,7 @@ class ZeroModeTests(unittest.TestCase):
         # and a uniform 404 zero_not_found once it is claimed or deleted (or the
         # ID or secret is wrong).
         zero_status = self.zero_status = [200, {}]
+        creates = []
 
         class Handler(_SilentHTTPRequestHandler):
             protocol_version = "HTTP/1.0"
@@ -2280,15 +2282,21 @@ class ZeroModeTests(unittest.TestCase):
 
             def do_POST(self):
                 self._record()
+                creates.append(None)
+                # Every create is a new project, with its own claim code.
+                suffix = "" if len(creates) == 1 else f"-{len(creates)}"
                 # Like Appwrite Cloud, report the host that served the create.
                 manifest = {
-                    "$id": "zero-project",
-                    "secret": "zero-secret",
+                    "$id": f"zero-project{suffix}",
+                    "secret": f"zero-secret{suffix}",
                     "endpoint": f"http://{self.headers['Host']}/zero-region/v1",
-                    "projectId": "zero-project",
+                    "projectId": f"zero-project{suffix}",
                     "apiKey": "zero-key",
-                    "accessToken": "zero-preview-token",
-                    "claimUrl": "https://cloud.appwrite.io/transfer?transferId=t1&secret=zero-secret",
+                    "accessToken": f"zero-preview-token{suffix}",
+                    "claimUrl": (
+                        "https://cloud.appwrite.io/transfer?transferId=t1"
+                        f"&secret=zero-secret{suffix}"
+                    ),
                     "expiresAt": "2026-10-30T01:00:00.000+00:00",
                     "claimBy": "2026-11-06T00:00:00.000+00:00",
                 }
@@ -2301,11 +2309,15 @@ class ZeroModeTests(unittest.TestCase):
 
             def do_GET(self):
                 self._record()
-                status, body = (
-                    zero_status
-                    if self.path.startswith("/v1/zero/")
-                    else (200, {"total": 0, "users": []})
-                )
+                if self.path.startswith("/v1/zero/"):
+                    status, body = zero_status
+                elif self.path.startswith("/zero-region/v1/proxy/rules"):
+                    # Only abc.appwrite.network is a domain of the project.
+                    served = "abc.appwrite.network" in urllib.parse.unquote(self.path)
+                    rules = [{"domain": "abc.appwrite.network"}] if served else []
+                    status, body = 200, {"total": len(rules), "rules": rules}
+                else:
+                    status, body = 200, {"total": 0, "users": []}
                 _write_http(
                     self,
                     status,
@@ -2362,6 +2374,26 @@ class ZeroModeTests(unittest.TestCase):
         # token stay out of the model's context; loopback links stand in.
         for hidden in ("zero-secret", "zero-preview-token", "/transfer"):
             self.assertNotIn(hidden, text)
+        self.assertEqual(json.loads(text[text.index("{") :])["apiKey"], "zero-key")
+
+        self.operator.execute_public_tool(
+            "appwrite_call_tool", {"tool_name": "users_list"}
+        )
+
+        zero, users = self.requests
+        self.assertEqual(zero["method"], "POST")
+        self.assertEqual(zero["path"], "/v1/zero")
+        self.assertEqual(zero["body"], {"source": "mcp"})
+        self.assertEqual(zero["headers"]["x-appwrite-project"], "console")
+        self.assertNotIn("x-appwrite-key", zero["headers"])
+        self.assertEqual(users["method"], "GET")
+        self.assertTrue(users["path"].startswith("/zero-region/v1/users"))
+        self.assertEqual(users["headers"]["x-appwrite-project"], "zero-project")
+        self.assertEqual(users["headers"]["x-appwrite-key"], "zero-key")
+
+    def test_links_redirect_to_the_claim_page_and_project_previews_only(self):
+        created = self.operator.execute_public_tool("appwrite_create_zero_project", {})
+        text = created[0].text
         manifest = json.loads(text[text.index("{") :])
         self.assertEqual(manifest["apiKey"], "zero-key")
         self.assertEqual(manifest["claimBy"], "2026-11-06T00:00:00.000+00:00")
@@ -2383,6 +2415,7 @@ class ZeroModeTests(unittest.TestCase):
             "https://abc.appwrite.network/__appwrite/zero?token=zero-preview-token",
         )
         for domain in (
+            "evil.test",
             "evil.test:8080",
             "user%40evil.test",
             "https%3A%2F%2Fevil.test",
@@ -2393,10 +2426,12 @@ class ZeroModeTests(unittest.TestCase):
                 refused = httpx.get(preview.replace("<domain>", domain))
                 self.assertEqual(refused.status_code, 400)
                 self.assertNotIn("location", refused.headers)
-        base, token = claim.rsplit("/", 1)
+        base, token, project = claim.rsplit("/", 2)
         for path in (
-            f"{base}/wrong-{token}",
-            f"{base}/{token}/extra",
+            f"{base}/wrong-{token}/{project}",
+            f"{base}/{token}",
+            f"{base}/{token}/other-project",
+            f"{claim}/extra",
             claim.replace("/claim/", "/other/"),
             preview.replace(f"/{token}/", "/wrong/").replace("<domain>", "a.test"),
         ):
@@ -2405,20 +2440,30 @@ class ZeroModeTests(unittest.TestCase):
                 self.assertEqual(missing.status_code, 404)
                 self.assertEqual(missing.content, b"")
 
-        self.operator.execute_public_tool(
-            "appwrite_call_tool", {"tool_name": "users_list"}
-        )
+        lookup = self.requests[-1]
+        self.assertTrue(lookup["path"].startswith("/zero-region/v1/proxy/rules?"))
+        self.assertEqual(lookup["headers"]["x-appwrite-project"], "zero-project")
+        self.assertEqual(lookup["headers"]["x-appwrite-key"], "zero-key")
 
-        zero, users = self.requests
-        self.assertEqual(zero["method"], "POST")
-        self.assertEqual(zero["path"], "/v1/zero")
-        self.assertEqual(zero["body"], {"source": "mcp"})
-        self.assertEqual(zero["headers"]["x-appwrite-project"], "console")
-        self.assertNotIn("x-appwrite-key", zero["headers"])
-        self.assertEqual(users["method"], "GET")
-        self.assertTrue(users["path"].startswith("/zero-region/v1/users"))
-        self.assertEqual(users["headers"]["x-appwrite-project"], "zero-project")
-        self.assertEqual(users["headers"]["x-appwrite-key"], "zero-key")
+        # A second project gets its own links; the first ones keep pointing at
+        # the first project.
+        again = self.operator.execute_public_tool("appwrite_create_zero_project", {})
+        second = json.loads(again[0].text[again[0].text.index("{") :])
+        self.assertNotEqual(second["claimLink"], claim)
+        self.assertEqual(
+            httpx.get(claim).headers["location"],
+            "https://cloud.appwrite.io/transfer?transferId=t1&secret=zero-secret",
+        )
+        self.assertEqual(
+            httpx.get(second["claimLink"]).headers["location"],
+            "https://cloud.appwrite.io/transfer?transferId=t1&secret=zero-secret-2",
+        )
+        self.assertIn(
+            "token=zero-preview-token-2",
+            httpx.get(
+                second["previewLink"].replace("<domain>", "abc.appwrite.network")
+            ).headers["location"],
+        )
 
     def test_status_reads_this_session_zero_project(self):
         created = self.operator.execute_public_tool("appwrite_create_zero_project", {})

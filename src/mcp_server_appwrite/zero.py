@@ -39,6 +39,7 @@ import httpx
 import mcp.types as types
 from appwrite_console.client import Client
 from appwrite_console.enums.region import Region
+from appwrite_console.query import Query
 
 from .constants import (
     CALL_TOOL_NAME,
@@ -83,34 +84,44 @@ class _NotFound(Exception):
 
 
 class _Links:
-    """Loopback redirects to the current Zero's claim page and preview domains.
+    """Loopback redirects to Zero projects' claim pages and preview domains.
 
-    ``GET /claim/<token>`` redirects to ``claimUrl`` and
-    ``GET /preview/<token>/<domain>`` to
-    ``https://<domain>/__appwrite/zero?token=<accessToken>``. A wrong token or
-    any other path is a bare 404, and no response body carries a secret.
+    ``GET /claim/<token>/<projectId>`` redirects to that project's ``claimUrl``
+    and ``GET /preview/<token>/<projectId>/<domain>`` to
+    ``https://<domain>/__appwrite/zero?token=<accessToken>``, but only for a
+    domain the project has a proxy rule for, so the access token never goes to
+    a host the caller picked. Each project keeps its own links. A wrong token,
+    an unknown project or any other path is a bare 404, and no response body
+    carries a secret.
     """
 
-    def __init__(self, zero: Zero):
+    def __init__(self):
         token = secrets.token_urlsafe(32)
+        manifests: dict[str, dict[str, Any]] = {}
+        self._manifests = manifests
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
                 parts = self.path.split("?", 1)[0].split("/")
-                manifest = zero.manifest
                 if (
-                    len(parts) < 3
+                    len(parts) < 4
                     or parts[0]
                     or not secrets.compare_digest(parts[2].encode(), token.encode())
-                    or manifest is None
+                    or parts[3] not in manifests
                 ):
                     return self._send(404)
-                kind, rest = parts[1], parts[3:]
+                kind, manifest, rest = parts[1], manifests[parts[3]], parts[4:]
                 if kind == "claim" and not rest and manifest.get("claimUrl"):
                     return self._send(302, manifest["claimUrl"])
                 if kind == "preview" and len(rest) == 1:
                     domain = unquote(rest[0])
                     if not _HOSTNAME.fullmatch(domain):
+                        return self._send(400)
+                    try:
+                        owned = _has_rule(manifest, domain)
+                    except (httpx.HTTPError, ValueError):
+                        return self._send(502)
+                    if not owned:
                         return self._send(400)
                     access = manifest.get("accessToken") or ""
                     return self._send(
@@ -134,9 +145,36 @@ class _Links:
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         server.daemon_threads = True
         threading.Thread(target=server.serve_forever, daemon=True).start()
-        base = f"http://127.0.0.1:{server.server_address[1]}"
-        self.claim = f"{base}/claim/{token}"
-        self.preview = f"{base}/preview/{token}/<domain>"
+        self._base = f"http://127.0.0.1:{server.server_address[1]}"
+        self._token = token
+
+    def add(self, manifest: dict[str, Any]) -> None:
+        self._manifests[manifest["projectId"]] = manifest
+
+    def manifest(self, project: Any) -> dict[str, Any] | None:
+        return self._manifests.get(project)
+
+    def claim(self, project: str) -> str:
+        return f"{self._base}/claim/{self._token}/{project}"
+
+    def preview(self, project: str) -> str:
+        return f"{self._base}/preview/{self._token}/{project}/<domain>"
+
+
+def _has_rule(manifest: dict[str, Any], domain: str) -> bool:
+    """Whether the Zero project behind ``manifest`` serves ``domain``."""
+    response = httpx.get(
+        f"{str(manifest['endpoint']).rstrip('/')}/proxy/rules",
+        params={"queries[]": Query.equal("domain", [domain])},
+        headers={
+            "x-appwrite-project": manifest["projectId"],
+            "x-appwrite-key": manifest["apiKey"],
+            "user-agent": f"AppwriteMCP/{SERVER_VERSION}",
+        },
+        timeout=ZERO_TIMEOUT_SECONDS,
+    )
+    body = response.json() if response.status_code == 200 else {}
+    return any(rule.get("domain") == domain for rule in body.get("rules", []))
 
 
 class Zero:
@@ -154,10 +192,6 @@ class Zero:
     @property
     def ready(self) -> bool:
         return self._manifest is not None
-
-    @property
-    def manifest(self) -> dict[str, Any] | None:
-        return self._manifest
 
     def get_tools(self) -> list[types.Tool]:
         return [
@@ -271,10 +305,12 @@ class Zero:
         self._client.set_key(manifest["apiKey"])
         self._manifest = manifest
         if self._links is None:
-            self._links = _Links(self)
+            self._links = _Links()
+        self._links.add({**manifest, "endpoint": endpoint})
+        claim = self._links.claim(manifest["projectId"])
         visible = _visible(manifest)
-        visible["claimLink"] = self._links.claim
-        visible["previewLink"] = self._links.preview
+        visible["claimLink"] = claim
+        visible["previewLink"] = self._links.preview(manifest["projectId"])
         return [
             types.TextContent(
                 type="text",
@@ -284,7 +320,7 @@ class Zero:
                     "it opens the claim page on this machine while this MCP server "
                     f"runs, and {ZERO_GET_TOOL_NAME} returns it again. Open "
                     "deployment previews through previewLink with <domain> replaced. "
-                    f'You can tell the user: "Open {self._links.claim} and sign in '
+                    f'You can tell the user: "Open {claim} and sign in '
                     f"before {manifest.get('claimBy')} to keep this Appwrite "
                     f'project."\n{json.dumps(visible, indent=2)}'
                 ),
@@ -296,7 +332,8 @@ class Zero:
         zero_id = arguments.get("zero_id", arguments.get("zeroId")) or manifest.get(
             "$id"
         )
-        secret = arguments.get("secret") or manifest.get("secret")
+        created = self._links.manifest(zero_id) if self._links else None
+        secret = arguments.get("secret") or (created or manifest).get("secret")
         if not zero_id or not secret:
             raise ValueError(
                 f"zero_id and secret are required until {ZERO_CREATE_TOOL_NAME} "
@@ -318,8 +355,8 @@ class Zero:
                 )
             ]
         visible = _visible(status)
-        if self._links is not None and zero_id == manifest.get("$id"):
-            visible["claimLink"] = self._links.claim
+        if self._links is not None and created is not None:
+            visible["claimLink"] = self._links.claim(zero_id)
         return [types.TextContent(type="text", text=json.dumps(visible, indent=2))]
 
     def _request(
