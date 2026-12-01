@@ -636,9 +636,10 @@ class Zero:
                     "it opens the claim page on this machine while this MCP server "
                     f"runs, and {ZERO_GET_TOOL_NAME} returns it again. Open "
                     "deployment previews through previewLink with <domain> replaced. "
-                    f'You can tell the user: "Open {claim} and sign in '
-                    f"before {manifest.get('claimBy')} to keep this Appwrite "
-                    f'project."\n{json.dumps(visible, indent=2)}'
+                    'You can tell the user: "This Appwrite project works until '
+                    f"{_utc(manifest.get('expiresAt'))}. Open {claim} and sign in "
+                    f"before {_utc(manifest.get('claimBy'))} to keep it.\""
+                    f"\n{json.dumps(visible, indent=2)}"
                 ),
             )
         ]
