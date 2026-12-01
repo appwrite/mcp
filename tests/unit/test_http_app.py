@@ -207,7 +207,9 @@ class Send401Tests(unittest.TestCase):
 
 
 class RequireBearerTests(unittest.TestCase):
-    def _challenge_for_path(self, path: str) -> str:
+    def _challenge_for_path(
+        self, path: str, headers: list[tuple[bytes, bytes]] | None = None
+    ) -> str:
         messages = []
 
         async def app(scope, receive, send):  # pragma: no cover - must stay gated
@@ -222,7 +224,12 @@ class RequireBearerTests(unittest.TestCase):
         async def metadata(*, resource=None):
             return {"resource": resource, "scopes_supported": []}
 
-        scope = {"type": "http", "method": "GET", "path": path, "headers": []}
+        scope = {
+            "type": "http",
+            "method": "GET",
+            "path": path,
+            "headers": headers or [],
+        }
         with (
             mock.patch.dict(
                 os.environ, {"MCP_PUBLIC_URL": "http://localhost:8000"}, clear=False
@@ -235,6 +242,19 @@ class RequireBearerTests(unittest.TestCase):
 
         self.assertEqual(messages[0]["status"], 401)
         return dict(messages[0]["headers"])[b"www-authenticate"].decode()
+
+    def test_rejected_token_counts_failure_for_user_agent_client(self):
+        with mock.patch.object(telemetry, "record_handshake_failure") as record:
+            self._challenge_for_path(
+                "/",
+                [
+                    (b"authorization", b"Bearer expired"),
+                    (b"user-agent", b"claude-code/2.1.332 (cli)"),
+                ],
+            )
+        record.assert_called_once_with(
+            reason="invalid_token", client_name="claude-code"
+        )
 
     def test_challenge_matches_requested_endpoint(self):
         root_challenge = self._challenge_for_path("/")
@@ -551,6 +571,12 @@ class ClientFromUserAgentTests(unittest.TestCase):
             _client_from_user_agent("claude-code/2.0.1 (darwin)"), "claude-code"
         )
         self.assertEqual(_client_from_user_agent("Cursor/1.2"), "cursor")
+        # Multi-word products keep every word, so they map like clientInfo.
+        self.assertEqual(
+            _client_from_user_agent("Visual Studio Code/1.148.0"),
+            "visual studio code",
+        )
+        self.assertEqual(_client_from_user_agent("Claude-User"), "claude-user")
 
     def test_missing_or_garbage(self):
         self.assertIsNone(_client_from_user_agent(None))
@@ -728,6 +754,22 @@ class MCPIdentityMiddlewareTests(unittest.TestCase):
         self.assertEqual(len(handshakes), 1)
         self.assertEqual(handshakes[0].attributes.get("client_id"), "claude-code")
         self.assertEqual(handshakes[0].attributes.get("status"), "success")
+
+    def test_unknown_client_info_falls_back_to_user_agent(self):
+        body = json.dumps(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-06-18",
+                    "clientInfo": {"name": "acme-agent", "version": "1"},
+                },
+            }
+        ).encode()
+        self._run(body, [(b"user-agent", b"Devin-CLI/3000.15.14 (windsurf)")])
+        handshakes = self._points("mcp.handshake")
+        self.assertEqual(handshakes[0].attributes.get("client_id"), "devin")
 
     def test_tool_call_binds_identity_from_headers(self):
         body = b'{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{}}'

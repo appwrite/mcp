@@ -6,7 +6,7 @@ from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import InMemoryMetricReader
 
 from mcp_server_appwrite import telemetry
-from mcp_server_appwrite.constants import ACTIVE_WINDOW_SECONDS
+from mcp_server_appwrite.constants import ACTIVE_WINDOW_SECONDS, KNOWN_MCP_CLIENTS
 from mcp_server_appwrite.error_classification import WriteConfirmationRequired
 from mcp_server_appwrite.operator import Operator
 from mcp_server_appwrite.tool_manager import ToolManager
@@ -49,6 +49,8 @@ class TelemetryHarness(unittest.TestCase):
             telemetry._active_sessions.clear()
             telemetry._active_versions.clear()
             telemetry._seen_sessions.clear()
+        # Each request runs in its own context; tests share one.
+        telemetry._request_client.set("unknown")
 
     def points(self, metric_name: str) -> list:
         data = self.reader.get_metrics_data()
@@ -122,6 +124,23 @@ class SessionTests(TelemetryHarness):
         self.assertEqual(len(handshakes), 1)
         self.assertAttr(handshakes[0], "status", "failure")
 
+    def test_handshake_failure_names_the_client(self):
+        telemetry.record_handshake_failure(
+            reason="invalid_token", client_name="codex-mcp-client"
+        )
+        handshakes = self.points("mcp.handshake")
+        self.assertAttr(handshakes[0], "client_id", "codex")
+
+    def test_unknown_client_info_keeps_the_bound_client(self):
+        # The HTTP layer binds the client from clientInfo or the User-Agent;
+        # an unrecognized clientInfo.name seen later must not relabel it.
+        telemetry.set_request_identity(client_name="devin", subject="user-a")
+        telemetry.set_request_identity(client_name="Devin MCP", subject="user-a")
+        telemetry.set_request_identity(client_name="made-up", subject="user-a")
+        by_client = self.points("mcp.active_sessions.by_client")
+        counts = {p.attributes["client_id"]: p.value for p in by_client}
+        self.assertEqual(counts, {"devin": 1})
+
     def test_client_names_are_case_normalized(self):
         # clientInfo.name arrives raw from the initialize request while
         # User-Agent-derived names are lowercased, so the same client must not
@@ -144,9 +163,50 @@ class SessionTests(TelemetryHarness):
             "   ": None,
         }
         for raw, expected in cases.items():
-            self.assertEqual(
-                telemetry._normalize_client_name(raw), expected, msg=repr(raw)
-            )
+            self.assertEqual(telemetry.client_label(raw), expected, msg=repr(raw))
+
+    def test_client_name_variants_share_one_label(self):
+        # Names and User-Agent products seen on mcp.appwrite.io.
+        cases = {
+            "claude": "claude-ai",
+            "claude-ai": "claude-ai",
+            "Claude Desktop": "claude-ai",
+            "claude-user": "claude-ai",
+            "claude-code": "claude-code",
+            "Visual Studio Code": "vscode",
+            "visual-studio-code": "vscode",
+            "vscode-agent-host": "vscode",
+            "Code - Insiders": "vscode",
+            "Code - OSS": "vscode",
+            "codex-mcp-client": "codex",
+            "codex-cli": "codex",
+            "openai-mcp": "openai",
+            "ChatGPT": "openai",
+            "copilot-cli": "copilot",
+            "GitHub Copilot CLI": "copilot",
+            "gemini-cli-mcp-client": "gemini",
+            "Roo Cline": "roo-code",
+            "antigravity-client": "antigravity",
+            "Devin-CLI": "devin",
+            "Devin-MCP-Client": "devin",
+            "Cloudflare-MCP-Portal": "cloudflare",
+            "Executor": "executor",
+            "hermes-mcp-client": "hermes",
+            "Hermes Agent": "hermes",
+            "lovable": "lovable",
+            "Manus": "manus",
+            "MistralAI-MCPClient": "mistral",
+            "Le Chat": "mistral",
+            "netliloop-connectors-test": "netlify",
+            "omp": "pi",
+            "oh-my-pi": "pi",
+            "Pi Coding Agent": "pi",
+            "Qoder CLI": "qoder",
+            "ZCode appwrite": "zcode",
+            "JetBrains Air": "jetbrains",
+        }
+        for raw, expected in cases.items():
+            self.assertEqual(telemetry.client_label(raw), expected, msg=repr(raw))
 
     def test_unknown_client_names_collapse_to_other(self):
         # client_id comes from client-controlled input; anything outside the
@@ -155,15 +215,26 @@ class SessionTests(TelemetryHarness):
             "X" * 100: "other",
             "my-evil-client-123": "other",
             "definitely not a real client": "other",
+            "undici": "other",
+            "pipedream": "other",
             # Prefixed variants map to the known client, longest match first.
             "claude-code-nightly": "claude-code",
             "Cursor Nightly": "cursor",
-            "claude": "claude",
         }
         for raw, expected in cases.items():
-            self.assertEqual(
-                telemetry._normalize_client_name(raw), expected, msg=repr(raw)
-            )
+            self.assertEqual(telemetry.client_label(raw), expected, msg=repr(raw))
+
+    def test_first_known_name_wins(self):
+        # An unrecognized clientInfo.name falls back to the User-Agent product.
+        self.assertEqual(telemetry.client_label("my-app", "Devin-CLI"), "devin")
+        self.assertEqual(telemetry.client_label("cursor", "node"), "cursor")
+        self.assertEqual(telemetry.client_label("my-app", "node"), "other")
+        self.assertEqual(telemetry.client_label(None, "node"), "other")
+        self.assertIsNone(telemetry.client_label(None, ""))
+
+    def test_labels_map_to_themselves(self):
+        for label in KNOWN_MCP_CLIENTS:
+            self.assertEqual(telemetry.client_label(label), label)
 
     def test_unknown_client_sessions_are_labeled_other(self):
         self.connect(session_id=1, client="totally-made-up-agent", subject="user-a")

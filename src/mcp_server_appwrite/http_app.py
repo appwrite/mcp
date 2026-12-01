@@ -214,7 +214,9 @@ class RequireBearer:
             # all) are part of the normal OAuth flow and are not counted as
             # handshake failures.
             if _has_authorization_header(scope):
-                telemetry.record_handshake_failure(reason="invalid_token")
+                telemetry.record_handshake_failure(
+                    reason="invalid_token", client_name=_client_name(scope)
+                )
             resource = (
                 mcp_path_resource()
                 if scope.get("path") == "/mcp"
@@ -254,18 +256,28 @@ def _has_authorization_header(scope: Scope) -> bool:
 
 
 _MAX_SNIFF_BYTES = 2 * 1024 * 1024
-_UA_PRODUCT = re.compile(r"^[A-Za-z0-9._-]{1,32}")
+_UA_PRODUCT = re.compile(r"^[A-Za-z0-9._ -]{1,64}")
 _connection_counter = itertools.count(1)
 
 
 def _client_from_user_agent(user_agent: str | None) -> str | None:
-    """First product token of the User-Agent, e.g. ``claude-code/2.0`` ->
-    ``claude-code``. Only authenticated MCP clients reach this path, so the
-    value set stays small."""
+    """Product of the User-Agent, before its first ``/``: ``claude-code/2.0``
+    -> ``claude-code``, ``Visual Studio Code/1.148`` -> ``visual studio code``.
+    Telemetry maps it onto the bounded client allowlist."""
     if not user_agent:
         return None
     match = _UA_PRODUCT.match(user_agent.split("/", 1)[0].strip())
-    return match.group(0).lower() if match else None
+    product = match.group(0).strip().lower() if match else ""
+    return product or None
+
+
+def _client_name(scope: Scope, reported: object = None) -> str | None:
+    """The request's ``client_id`` label: the client-reported name when it is
+    a known client, else the User-Agent product's."""
+    name = reported if isinstance(reported, str) else None
+    return telemetry.client_label(
+        name, _client_from_user_agent(_header(scope, b"user-agent"))
+    )
 
 
 def _header(scope: Scope, name: bytes) -> str | None:
@@ -378,8 +390,7 @@ class MCPIdentityMiddleware:
             client_info = params.get("clientInfo") or {}
             telemetry.record_connection(
                 session_id=next(_connection_counter),
-                client_name=client_info.get("name")
-                or _client_from_user_agent(_header(scope, b"user-agent")),
+                client_name=_client_name(scope, client_info.get("name")),
                 protocol_version=params.get("protocolVersion"),
                 subject=subject,
             )
@@ -389,24 +400,20 @@ class MCPIdentityMiddleware:
             client_info = (
                 meta.get(CLIENT_INFO_META_KEY) if isinstance(meta, dict) else None
             )
-            client_name = None
-            if isinstance(client_info, dict):
-                name = client_info.get("name")
-                client_name = name if isinstance(name, str) else None
+            name = client_info.get("name") if isinstance(client_info, dict) else None
             protocol_version = None
             if isinstance(meta, dict):
                 version = meta.get(PROTOCOL_VERSION_META_KEY)
                 protocol_version = version if isinstance(version, str) else None
             telemetry.record_stateless_connection(
-                client_name=client_name
-                or _client_from_user_agent(_header(scope, b"user-agent")),
+                client_name=_client_name(scope, name),
                 protocol_version=protocol_version
                 or _header(scope, b"mcp-protocol-version"),
                 subject=subject,
             )
             return
         telemetry.set_request_identity(
-            client_name=_client_from_user_agent(_header(scope, b"user-agent")),
+            client_name=_client_name(scope),
             subject=subject,
             protocol_version=_header(scope, b"mcp-protocol-version"),
         )
