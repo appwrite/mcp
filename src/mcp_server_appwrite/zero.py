@@ -12,6 +12,13 @@ The API key is valid until ``expiresAt``. The project is kept only if the human
 opens ``claimUrl`` and signs in before ``claimBy``; otherwise it is deleted, so
 the agent must hand that link to the user.
 
+The claim URL embeds the claim code, and anyone holding it can claim the
+project; the preview ``accessToken`` opens the project's deployment previews.
+Neither reaches the model, which pastes whatever it is given into chats and
+logs. The first create starts a small HTTP server on 127.0.0.1 (``_Links``)
+that redirects ``claimLink`` to the claim URL and ``previewLink`` to a preview
+domain with the access token, both behind a random per-process path token.
+
 The project lands in whichever region serves ``POST /zero``; the default
 endpoint is geo-routed. An optional ``region`` sends the request to that
 region's host instead (``https://<region>.cloud.appwrite.io/v1``), so no API
@@ -20,13 +27,19 @@ change is needed to pick one.
 
 from __future__ import annotations
 
+import http.server
 import json
+import re
+import secrets
+import threading
 from typing import Any
+from urllib.parse import quote, unquote
 
 import httpx
 import mcp.types as types
 from appwrite_console.client import Client
 from appwrite_console.enums.region import Region
+from appwrite_console.query import Query
 
 from .constants import (
     CALL_TOOL_NAME,
@@ -47,6 +60,14 @@ ToolContent = types.TextContent | types.ImageContent | types.EmbeddedResource
 _CREATE_TITLE = "Create Appwrite Zero project"
 _GET_TITLE = "Get Appwrite Zero project"
 _REGIONS = [region.value for region in Region]
+# Manifest fields the model never sees: the claim code, the claim URL that
+# embeds it, and the preview access token.
+_HIDDEN = {"secret", "claimUrl", "accessToken"}
+_HOSTNAME = re.compile(
+    r"(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+    r"(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+",
+    re.IGNORECASE,
+)
 
 _ERRORS = {
     "zero_unavailable": (
@@ -62,6 +83,100 @@ class _NotFound(Exception):
     """``zero_not_found``: the project is no longer an unclaimed Zero project."""
 
 
+class _Links:
+    """Loopback redirects to the current Zero's claim page and preview domains.
+
+    ``GET /claim/<token>`` redirects to ``claimUrl`` and
+    ``GET /preview/<token>/<domain>`` to
+    ``https://<domain>/__appwrite/zero?token=<accessToken>``, but only for a
+    domain the project has a proxy rule for, so the access token never goes to
+    a host the caller picked. Each new Zero gets a new token, so earlier links
+    stop working. A wrong token or any other path is a bare 404, and no
+    response body carries a secret.
+    """
+
+    def __init__(self):
+        # One tuple, swapped in one assignment, so a request never pairs a token
+        # with another Zero's manifest.
+        self.current: tuple[str, dict[str, Any]] = ("", {})
+        links = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                parts = self.path.split("?", 1)[0].split("/")
+                token, manifest = links.current
+                if (
+                    len(parts) < 3
+                    or parts[0]
+                    or not token
+                    or not secrets.compare_digest(parts[2].encode(), token.encode())
+                ):
+                    return self._send(404)
+                kind, rest = parts[1], parts[3:]
+                if kind == "claim" and not rest and manifest.get("claimUrl"):
+                    return self._send(302, manifest["claimUrl"])
+                if kind == "preview" and len(rest) == 1:
+                    domain = unquote(rest[0])
+                    if not _HOSTNAME.fullmatch(domain):
+                        return self._send(400)
+                    try:
+                        owned = _has_rule(manifest, domain)
+                    except (httpx.HTTPError, ValueError):
+                        return self._send(502)
+                    if not owned:
+                        return self._send(400)
+                    access = manifest.get("accessToken") or ""
+                    return self._send(
+                        302, f"https://{domain}/__appwrite/zero?token={quote(access)}"
+                    )
+                return self._send(404)
+
+            def _send(self, status: int, location: str | None = None) -> None:
+                self.send_response(status)
+                if location is not None:
+                    self.send_header("Location", location)
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Referrer-Policy", "no-referrer")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, format: str, *args: Any) -> None:
+                # The default writes each path, token included, to stderr.
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self._base = f"http://127.0.0.1:{server.server_address[1]}"
+
+    def set(self, manifest: dict[str, Any]) -> None:
+        self.current = (secrets.token_urlsafe(32), manifest)
+
+    @property
+    def claim(self) -> str:
+        return f"{self._base}/claim/{self.current[0]}"
+
+    @property
+    def preview(self) -> str:
+        return f"{self._base}/preview/{self.current[0]}/<domain>"
+
+
+def _has_rule(manifest: dict[str, Any], domain: str) -> bool:
+    """Whether the Zero project behind ``manifest`` serves ``domain``."""
+    response = httpx.get(
+        f"{str(manifest['endpoint']).rstrip('/')}/proxy/rules",
+        params={"queries[]": Query.equal("domain", [domain])},
+        headers={
+            "x-appwrite-project": manifest["projectId"],
+            "x-appwrite-key": manifest["apiKey"],
+            "user-agent": f"AppwriteMCP/{SERVER_VERSION}",
+        },
+        timeout=ZERO_TIMEOUT_SECONDS,
+    )
+    body = response.json() if response.status_code == 200 else {}
+    return any(rule.get("domain") == domain for rule in body.get("rules", []))
+
+
 class Zero:
     """Creates Zero projects and re-points ``client`` at the latest one."""
 
@@ -72,6 +187,7 @@ class Zero:
         # Where /zero is called: the regional host once a project was created there.
         self._endpoint = endpoint
         self._manifest: dict[str, Any] | None = None
+        self._links: _Links | None = None
 
     @property
     def ready(self) -> bool:
@@ -96,15 +212,14 @@ class Zero:
                     "minutes (until expiresAt). After this call "
                     f"{CONTEXT_TOOL_NAME}, {SEARCH_TOOL_NAME}, {CALL_TOOL_NAME} and "
                     f"{WRITE_TOOL_NAME} operate on the new project; the same values also work with any Appwrite SDK or the "
-                    "REST API. You MUST give the user the claimUrl: opening it and "
-                    "signing in keeps the project and its API key. An unclaimed "
-                    "project stops working at expiresAt and is deleted after claimBy. "
-                    "Until it is claimed, its Sites and function domains are public "
-                    "under a Powered by Appwrite Zero banner. Deployment preview "
-                    "domains open only with the accessToken: send it in the "
-                    "X-Appwrite-Zero-Token header when you fetch one, and give the user "
-                    "https://<domain>/__appwrite/zero?token=<accessToken> to open one "
-                    "in a browser. "
+                    "REST API. You MUST give the user the claimLink: opening it on "
+                    "this machine while this MCP server runs, and signing in, keeps "
+                    "the project. An unclaimed project stops working at expiresAt and "
+                    "is deleted after claimBy. Until it is claimed, its Sites and "
+                    "function domains are public under a Powered by Appwrite Zero "
+                    "banner. Deployment preview domains open through previewLink: "
+                    "replace <domain> with the preview domain and give that link to "
+                    "the user; you can also fetch it yourself, since it redirects. "
                     "Use this only when the user has no Appwrite project of their own. "
                     "Pass region to choose where the project lives; by default it "
                     "is the region nearest to this machine."
@@ -133,23 +248,13 @@ class Zero:
                 ),
                 description=(
                     "Get the status (active or expired), expiresAt and claimBy of "
-                    "an unclaimed Appwrite Zero project. Defaults to the project "
-                    f"{ZERO_CREATE_TOOL_NAME} created in this session. A project "
-                    "that was claimed or deleted is reported as no longer an "
-                    "unclaimed Zero project."
+                    f"the project {ZERO_CREATE_TOOL_NAME} created in this session, "
+                    "with its claimLink to give the user. A project that was claimed "
+                    "or deleted is reported as no longer an unclaimed Zero project."
                 ),
                 input_schema={
                     "type": "object",
-                    "properties": {
-                        "zero_id": {
-                            "type": "string",
-                            "description": "Zero project ID ($id, the same as projectId). Defaults to this session's.",
-                        },
-                        "secret": {
-                            "type": "string",
-                            "description": "Secret returned with the Zero project. Defaults to this session's.",
-                        },
-                    },
+                    "properties": {},
                     "additionalProperties": False,
                 },
             ),
@@ -162,7 +267,7 @@ class Zero:
         if name == ZERO_CREATE_TOOL_NAME:
             return self._create(arguments.get("region"))
         if name == ZERO_GET_TOOL_NAME:
-            return self._get(arguments)
+            return self._get()
         raise ValueError(f"Unknown Appwrite Zero tool {name}")
 
     def _create(self, region: Any) -> list[ToolContent]:
@@ -188,44 +293,54 @@ class Zero:
         self._client.set_project(manifest["projectId"])
         self._client.set_key(manifest["apiKey"])
         self._manifest = manifest
+        if self._links is None:
+            self._links = _Links()
+        self._links.set({**manifest, "endpoint": endpoint})
+        claim = self._links.claim
+        visible = _visible(manifest)
+        visible["claimLink"] = claim
+        visible["previewLink"] = self._links.preview
         return [
             types.TextContent(
                 type="text",
                 text=(
                     "Created a temporary Appwrite project. The other Appwrite tools "
-                    "now operate on it. Give the user this link to keep the project: "
-                    f"{manifest.get('claimUrl')}\n{json.dumps(manifest, indent=2)}"
+                    "now operate on it. Give the user claimLink to keep the project: "
+                    "it opens the claim page on this machine while this MCP server "
+                    f"runs, and {ZERO_GET_TOOL_NAME} returns it again. Open "
+                    "deployment previews through previewLink with <domain> replaced. "
+                    f'You can tell the user: "Open {claim} and sign in '
+                    f"before {manifest.get('claimBy')} to keep this Appwrite "
+                    f'project."\n{json.dumps(visible, indent=2)}'
                 ),
             )
         ]
 
-    def _get(self, arguments: dict[str, Any]) -> list[ToolContent]:
-        manifest = self._manifest or {}
-        zero_id = arguments.get("zero_id", arguments.get("zeroId")) or manifest.get(
-            "$id"
-        )
-        secret = arguments.get("secret") or manifest.get("secret")
-        if not zero_id or not secret:
+    def _get(self) -> list[ToolContent]:
+        manifest = self._manifest
+        if manifest is None or self._links is None:
             raise ValueError(
-                f"zero_id and secret are required until {ZERO_CREATE_TOOL_NAME} "
-                "has created a project in this session."
+                f"No Zero project yet. Call {ZERO_CREATE_TOOL_NAME} to create one."
             )
+        zero_id, secret = manifest.get("$id"), manifest.get("secret")
         try:
             status = self._request("get", f"/zero/{zero_id}", params={"secret": secret})
         except _NotFound:
-            # A uniform 404 covers claimed, deleted, unknown ID and wrong secret,
-            # so the endpoint cannot say which.
+            # A uniform 404 covers claimed and deleted, so the endpoint cannot
+            # say which.
             return [
                 types.TextContent(
                     type="text",
                     text=(
                         f"{zero_id} is no longer an unclaimed Zero project: it was "
-                        "claimed or deleted (or the ID or secret is wrong). If the "
-                        "user claimed it, it lives on in their Appwrite account."
+                        "claimed or deleted. If the user claimed it, it lives on in "
+                        "their Appwrite account."
                     ),
                 )
             ]
-        return [types.TextContent(type="text", text=json.dumps(status, indent=2))]
+        visible = _visible(status)
+        visible["claimLink"] = self._links.claim
+        return [types.TextContent(type="text", text=json.dumps(visible, indent=2))]
 
     def _request(
         self, method: str, path: str, endpoint: str | None = None, **kwargs: Any
@@ -267,3 +382,8 @@ class Zero:
             details.append(f"type={error_type}")
         suffix = f": {message}" if message else ""
         raise RuntimeError(f"{guidance} ({', '.join(details)}){suffix}")
+
+
+def _visible(manifest: dict[str, Any]) -> dict[str, Any]:
+    """``manifest`` without the fields the model must never see."""
+    return {key: value for key, value in manifest.items() if key not in _HIDDEN}
