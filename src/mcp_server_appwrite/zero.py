@@ -662,8 +662,11 @@ class Zero:
             self._request("delete", f"/zero/{zero_id}", json={"secret": secret})
         except _NotFound:
             return self._not_found(zero_id)
+        project_id = str((self._manifest or {}).get("projectId") or zero_id)
         self._forget()
-        return _result({"zeroId": zero_id, "projectId": zero_id, "status": "deleted"})
+        return _result(
+            {"zeroId": zero_id, "projectId": project_id, "status": "deleted"}
+        )
 
     def _not_found(self, zero_id: str) -> types.CallToolResult:
         # A uniform 404 covers claimed and deleted, so the endpoint cannot say
