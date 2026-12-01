@@ -2853,6 +2853,26 @@ class ZeroModeTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "failed 2 times in a row.*Stop"):
             self.operator.execute_public_tool("appwrite_create_zero_project", {})
 
+    def test_a_successful_create_resets_the_failures(self):
+        failure = (
+            0,
+            500,
+            {"message": "Server Error", "code": 500, "type": "general_unknown"},
+        )
+        self.replies["create"] = failure
+        with self.assertRaisesRegex(RuntimeError, "temporary server problem"):
+            self.operator.execute_public_tool("appwrite_create_zero_project", {})
+        del self.replies["create"]
+        self.operator.execute_public_tool("appwrite_create_zero_project", {})
+        self.operator.execute_public_tool(
+            "appwrite_delete_zero_project", {"confirm": True}
+        )
+
+        # One failure after the success still reaches Appwrite.
+        self.replies["create"] = failure
+        with self.assertRaisesRegex(RuntimeError, "temporary server problem"):
+            self.operator.execute_public_tool("appwrite_create_zero_project", {})
+
     def test_a_create_timeout_says_to_retry_once(self):
         self.replies["create"] = (1, 201, {})
 
