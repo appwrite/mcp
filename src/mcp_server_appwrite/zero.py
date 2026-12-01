@@ -96,14 +96,15 @@ class _Links:
     """
 
     def __init__(self):
-        self.token = ""
-        self.manifest: dict[str, Any] = {}
+        # One tuple, swapped in one assignment, so a request never pairs a token
+        # with another Zero's manifest.
+        self.current: tuple[str, dict[str, Any]] = ("", {})
         links = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
                 parts = self.path.split("?", 1)[0].split("/")
-                manifest, token = links.manifest, links.token
+                token, manifest = links.current
                 if (
                     len(parts) < 3
                     or parts[0]
@@ -149,16 +150,15 @@ class _Links:
         self._base = f"http://127.0.0.1:{server.server_address[1]}"
 
     def set(self, manifest: dict[str, Any]) -> None:
-        self.manifest = manifest
-        self.token = secrets.token_urlsafe(32)
+        self.current = (secrets.token_urlsafe(32), manifest)
 
     @property
     def claim(self) -> str:
-        return f"{self._base}/claim/{self.token}"
+        return f"{self._base}/claim/{self.current[0]}"
 
     @property
     def preview(self) -> str:
-        return f"{self._base}/preview/{self.token}/<domain>"
+        return f"{self._base}/preview/{self.current[0]}/<domain>"
 
 
 def _has_rule(manifest: dict[str, Any], domain: str) -> bool:
