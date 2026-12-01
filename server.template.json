@@ -1,5 +1,5 @@
 {
-  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-09-29/server.schema.json",
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.appwrite/mcp",
   "description": "Build and deploy backends: auth, Postgres/MySQL/vector databases, storage, functions, hosting, CDN",
   "version": "__VERSION__",
@@ -20,7 +20,25 @@
       "identifier": "mcp-server-appwrite",
       "transport": {
         "type": "stdio"
-      }
+      },
+      "environmentVariables": [
+        {
+          "name": "APPWRITE_PROJECT_ID",
+          "description": "Your Appwrite project ID. Leave it and APPWRITE_API_KEY unset to let the agent create a temporary Appwrite Zero project without an account.",
+          "isRequired": false
+        },
+        {
+          "name": "APPWRITE_API_KEY",
+          "description": "An API key for that project. Leave it and APPWRITE_PROJECT_ID unset to use Appwrite Zero.",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "APPWRITE_ENDPOINT",
+          "description": "Your Appwrite API endpoint. Defaults to https://cloud.appwrite.io/v1.",
+          "isRequired": false
+        }
+      ]
     }
   ]
 }

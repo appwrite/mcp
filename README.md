@@ -16,6 +16,37 @@ connects to the same server.
 
 ![How the Appwrite MCP server handles OAuth and scopes](docs/appwrite-mcp-flow.png)
 
+## Try it without an account
+
+Run the server locally with no credentials and your agent can create a
+temporary Appwrite project (Appwrite Zero) on its own. The project works for an
+hour, and the agent can extend it by an hour up to three times. To keep it, open
+the claim link the agent gives you and sign in within about a day; unclaimed
+projects are deleted. Each network can create 5 Zero projects a day.
+
+This runs the server with [`uv`](https://docs.astral.sh/uv/), so install it
+first.
+
+```bash
+claude mcp add appwrite-zero -- uvx mcp-server-appwrite
+```
+
+[![Install in Cursor](https://cursor.com/deeplink/mcp-install-dark.svg)](https://cursor.com/en/install-mcp?name=appwrite-zero&config=eyJjb21tYW5kIjoidXZ4IiwiYXJncyI6WyJtY3Atc2VydmVyLWFwcHdyaXRlIl19)
+[![Install in VS Code](https://img.shields.io/badge/VS_Code-Install_server-0098FF?logo=visualstudiocode&logoColor=white)](https://vscode.dev/redirect?url=vscode%3Amcp%2Finstall%3F%257B%2522name%2522%253A%2522appwrite-zero%2522%252C%2522command%2522%253A%2522uvx%2522%252C%2522args%2522%253A%255B%2522mcp-server-appwrite%2522%255D%257D)
+
+Other clients take the same command:
+
+```json
+{
+  "mcpServers": {
+    "appwrite-zero": {
+      "command": "uvx",
+      "args": ["mcp-server-appwrite"]
+    }
+  }
+}
+```
+
 ## Connect your client
 
 Pick your client below. Each adds the hosted Appwrite Cloud server.
