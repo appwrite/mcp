@@ -24,9 +24,9 @@ Design notes:
   telemetry must never break a request.
 * **Cardinality-disciplined.** No user id (``sub``), token, raw query text, file
   name, result id, or IP is ever used as a metric attribute. ``client_id`` is the
-  MCP client *name* (``claude-code``, ``cursor``, ...) checked against a fixed
-  allowlist of known clients — anything else is labeled ``other``, so a client
-  cannot mint arbitrary label values. Distinct-user and per-client session counts
+  MCP client *name* (``claude-code``, ``cursor``, ...) mapped by ``client_label``
+  onto a fixed allowlist of known clients — anything else is labeled ``other``,
+  so a client cannot mint arbitrary label values. Distinct-user and per-client session counts
   are derived in-process from rolling TTL sets and exposed only as aggregate
   gauges.
 * **Stateless sessions.** The hosted transport is stateless — every HTTP request
@@ -380,27 +380,45 @@ def _build_instruments(meter: Any, transport: str, version: str) -> None:
     )
 
 
-_CLIENT_NAME_WHITESPACE = re.compile(r"\s+")
+OTHER_CLIENT = "other"
 
-_KNOWN_CLIENTS_BY_LENGTH = sorted(KNOWN_MCP_CLIENTS, key=len, reverse=True)
+_CLIENT_NAME_SEPARATORS = re.compile(r"[^a-z0-9]+")
+
+_CLIENT_ALIASES = sorted(
+    (
+        (alias, label)
+        for label, aliases in KNOWN_MCP_CLIENTS.items()
+        for alias in aliases
+    ),
+    key=lambda item: len(item[0]),
+    reverse=True,
+)
 
 
-def _normalize_client_name(name: str | None) -> str | None:
-    """Canonicalize a client-reported name to a bounded ``client_id`` label
-    value: lowercased with whitespace collapsed (``clientInfo.name`` arrives raw
-    from the initialize request while User-Agent-derived names are lowercased
-    product tokens, so the same client would otherwise split — ``Trae`` vs
-    ``trae``), then matched against the known-client allowlist. Unrecognized
-    names collapse to ``other``."""
-    if not name:
-        return None
-    text = _CLIENT_NAME_WHITESPACE.sub("-", str(name).strip().lower())[:64]
-    if not text:
-        return None
-    for known in _KNOWN_CLIENTS_BY_LENGTH:
-        if text == known or text.startswith(known + "-"):
-            return known
-    return "other"
+def _known_client(name: Any) -> str | None:
+    text = _CLIENT_NAME_SEPARATORS.sub("-", str(name).lower())[:64].strip("-")
+    for alias, label in _CLIENT_ALIASES:
+        if text == alias or text.startswith(alias + "-"):
+            return label
+    return None
+
+
+def client_label(*names: Any) -> str | None:
+    """Map client-reported names to a bounded ``client_id`` label value.
+
+    Names are tried in order (``clientInfo.name`` first, then the User-Agent
+    product), each normalized — lowercased, every run of other characters
+    collapsed to ``-``, so ``Visual Studio Code`` and ``visual-studio-code``
+    meet — and matched against the aliases in ``KNOWN_MCP_CLIENTS``. The first
+    known client wins, so a client whose ``clientInfo.name`` is unrecognized is
+    still named by its User-Agent. ``other`` when names were given but none is
+    known; ``None`` when there was no name at all."""
+    present = [name for name in names if name and str(name).strip()]
+    for name in present:
+        label = _known_client(name)
+        if label is not None:
+            return label
+    return OTHER_CLIENT if present else None
 
 
 def set_request_identity(
@@ -417,8 +435,12 @@ def set_request_identity(
     opened. Callers that ignore the return value are unaffected.
     """
     # Never downgrade an identity already bound for this request (e.g. by the
-    # HTTP-layer middleware) to "unknown".
-    client = _normalize_client_name(client_name) or _request_client.get()
+    # HTTP-layer middleware, which also reads the User-Agent) to "unknown" or
+    # "other".
+    bound = _request_client.get()
+    client = client_label(client_name) or bound
+    if client == OTHER_CLIENT and bound != "unknown":
+        client = bound
     _request_client.set(client)
     if not _enabled:
         # The rolling stores are only pruned by the gauge callbacks, which never
@@ -603,7 +625,7 @@ def record_connection(
         if len(_seen_sessions) > 100_000:
             _seen_sessions.clear()
             _seen_sessions.add(session_id)
-    client = _normalize_client_name(client_name) or "unknown"
+    client = client_label(client_name) or "unknown"
     _safe_add("handshake", 1, {"status": "success", "client_id": client})
 
 
@@ -623,16 +645,21 @@ def record_stateless_connection(
     )
     if not (_enabled and started):
         return
-    client = _normalize_client_name(client_name) or "unknown"
+    client = client_label(client_name) or "unknown"
     _safe_add("handshake", 1, {"status": "success", "client_id": client})
 
 
-def record_handshake_failure(reason: str | None = None) -> None:
-    """A presented bearer token was rejected — the session never initialized."""
+def record_handshake_failure(
+    reason: str | None = None, client_name: str | None = None
+) -> None:
+    """A presented bearer token was rejected — the session never initialized.
+    The rejected request carries no identity yet, so the caller passes the
+    User-Agent product to name the client."""
+    client = client_label(client_name) or current_client_id()
     _safe_add(
         "handshake",
         1,
-        {"status": "failure", "client_id": current_client_id(), "reason": reason},
+        {"status": "failure", "client_id": client, "reason": reason},
     )
 
 
