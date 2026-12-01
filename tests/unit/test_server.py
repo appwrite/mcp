@@ -2816,14 +2816,42 @@ class ZeroModeTests(unittest.TestCase):
                 (404, {"message": "Off.", "code": 404, "type": "zero_disabled"}),
                 "not offered at .* unset APPWRITE_ENDPOINT",
             ),
+            (
+                (
+                    503,
+                    {
+                        "message": "Unknown.",
+                        "code": 503,
+                        "type": "database_outcome_unknown",
+                    },
+                ),
+                "temporary server problem. Wait a minute, then retry once",
+            ),
         )
         for reply, message in cases:
             with self.subTest(message=message):
+                # Each case starts a fresh run of failures.
+                self.operator._zero._failures = 0
                 self.replies["create"] = (0, *reply)
                 with self.assertRaisesRegex(RuntimeError, message):
                     self.operator.execute_public_tool(
                         "appwrite_create_zero_project", {}
                     )
+
+    def test_creating_stops_after_two_failures_in_a_row(self):
+        # Every attempt counts against the per-network daily limit, so an agent
+        # looping on a failing create must be stopped by the server.
+        self.replies["create"] = (
+            0,
+            500,
+            {"message": "Server Error", "code": 500, "type": "general_unknown"},
+        )
+        for _ in range(2):
+            with self.assertRaisesRegex(RuntimeError, "temporary server problem"):
+                self.operator.execute_public_tool("appwrite_create_zero_project", {})
+
+        with self.assertRaisesRegex(RuntimeError, "failed 2 times in a row.*Stop"):
+            self.operator.execute_public_tool("appwrite_create_zero_project", {})
 
     def test_a_create_timeout_says_to_retry_once(self):
         self.replies["create"] = (1, 201, {})
