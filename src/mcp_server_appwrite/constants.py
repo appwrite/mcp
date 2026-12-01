@@ -157,8 +157,14 @@ META_MEMBER = "meta.json"
 
 ZERO_CREATE_TOOL_NAME = "appwrite_create_zero_project"
 ZERO_GET_TOOL_NAME = "appwrite_get_zero_project"
+ZERO_EXTEND_TOOL_NAME = "appwrite_extend_zero_project"
+ZERO_DELETE_TOOL_NAME = "appwrite_delete_zero_project"
 ZERO_SOURCE = "mcp"
-ZERO_TIMEOUT_SECONDS = 60.0
+# Appwrite creates Zero projects one at a time, each in 20-30 seconds, so a
+# create queued behind a few others takes well over a minute.
+ZERO_TIMEOUT_SECONDS = 120.0
+# Hidden tool results warn the agent once fewer minutes than this remain.
+ZERO_WARNING_MINUTES = 10
 
 SERVICE_PROBES = {
     "tablesdb": {
