@@ -2426,11 +2426,9 @@ class ZeroModeTests(unittest.TestCase):
                 refused = httpx.get(preview.replace("<domain>", domain))
                 self.assertEqual(refused.status_code, 400)
                 self.assertNotIn("location", refused.headers)
-        base, token, project = claim.rsplit("/", 2)
+        base, token = claim.rsplit("/", 1)
         for path in (
-            f"{base}/wrong-{token}/{project}",
-            f"{base}/{token}",
-            f"{base}/{token}/other-project",
+            f"{base}/wrong-{token}",
             f"{claim}/extra",
             claim.replace("/claim/", "/other/"),
             preview.replace(f"/{token}/", "/wrong/").replace("<domain>", "a.test"),
@@ -2445,14 +2443,14 @@ class ZeroModeTests(unittest.TestCase):
         self.assertEqual(lookup["headers"]["x-appwrite-project"], "zero-project")
         self.assertEqual(lookup["headers"]["x-appwrite-key"], "zero-key")
 
-        # A second project gets its own links; the first ones keep pointing at
-        # the first project.
+        # A new Zero gets new links, and the replaced one's stop working rather
+        # than switching to the new project.
         again = self.operator.execute_public_tool("appwrite_create_zero_project", {})
         second = json.loads(again[0].text[again[0].text.index("{") :])
-        self.assertNotEqual(second["claimLink"], claim)
+        self.assertEqual(httpx.get(claim).status_code, 404)
         self.assertEqual(
-            httpx.get(claim).headers["location"],
-            "https://cloud.appwrite.io/transfer?transferId=t1&secret=zero-secret",
+            httpx.get(preview.replace("<domain>", "abc.appwrite.network")).status_code,
+            404,
         )
         self.assertEqual(
             httpx.get(second["claimLink"]).headers["location"],
@@ -2529,13 +2527,8 @@ class ZeroModeTests(unittest.TestCase):
                 "appwrite_call_tool", {"tool_name": "users_list"}
             )
             operator.execute_public_tool("appwrite_get_zero_project", {})
-            # A later project elsewhere leaves the first one's status on its host.
-            operator.execute_public_tool("appwrite_create_zero_project", {})
-            operator.execute_public_tool(
-                "appwrite_get_zero_project", {"zero_id": "zero-project"}
-            )
 
-        zero, users, status, later, earlier = self.requests
+        zero, users, status = self.requests
         regional = f"fra.zero.test:{port}"
         self.assertEqual(zero["path"], "/v1/zero")
         self.assertEqual(zero["headers"]["host"], regional)
@@ -2543,9 +2536,6 @@ class ZeroModeTests(unittest.TestCase):
         self.assertEqual(users["headers"]["x-appwrite-key"], "zero-key")
         self.assertEqual(status["headers"]["host"], regional)
         self.assertEqual(status["path"], "/v1/zero/zero-project?secret=zero-secret")
-        self.assertEqual(later["headers"]["host"], f"zero.test:{port}")
-        self.assertEqual(earlier["headers"]["host"], regional)
-        self.assertEqual(earlier["path"], status["path"])
 
     def test_region_with_a_custom_endpoint_is_refused_before_any_request(self):
         with self.assertRaisesRegex(ValueError, "APPWRITE_ENDPOINT"):

@@ -84,33 +84,34 @@ class _NotFound(Exception):
 
 
 class _Links:
-    """Loopback redirects to Zero projects' claim pages and preview domains.
+    """Loopback redirects to the current Zero's claim page and preview domains.
 
-    ``GET /claim/<token>/<projectId>`` redirects to that project's ``claimUrl``
-    and ``GET /preview/<token>/<projectId>/<domain>`` to
+    ``GET /claim/<token>`` redirects to ``claimUrl`` and
+    ``GET /preview/<token>/<domain>`` to
     ``https://<domain>/__appwrite/zero?token=<accessToken>``, but only for a
     domain the project has a proxy rule for, so the access token never goes to
-    a host the caller picked. Each project keeps its own links. A wrong token,
-    an unknown project or any other path is a bare 404, and no response body
-    carries a secret.
+    a host the caller picked. Each new Zero gets a new token, so earlier links
+    stop working. A wrong token or any other path is a bare 404, and no
+    response body carries a secret.
     """
 
     def __init__(self):
-        token = secrets.token_urlsafe(32)
-        manifests: dict[str, dict[str, Any]] = {}
-        self._manifests = manifests
+        self.token = ""
+        self.manifest: dict[str, Any] = {}
+        links = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
                 parts = self.path.split("?", 1)[0].split("/")
+                manifest, token = links.manifest, links.token
                 if (
-                    len(parts) < 4
+                    len(parts) < 3
                     or parts[0]
+                    or not token
                     or not secrets.compare_digest(parts[2].encode(), token.encode())
-                    or parts[3] not in manifests
                 ):
                     return self._send(404)
-                kind, manifest, rest = parts[1], manifests[parts[3]], parts[4:]
+                kind, rest = parts[1], parts[3:]
                 if kind == "claim" and not rest and manifest.get("claimUrl"):
                     return self._send(302, manifest["claimUrl"])
                 if kind == "preview" and len(rest) == 1:
@@ -146,19 +147,18 @@ class _Links:
         server.daemon_threads = True
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self._base = f"http://127.0.0.1:{server.server_address[1]}"
-        self._token = token
 
-    def add(self, manifest: dict[str, Any]) -> None:
-        self._manifests[manifest["projectId"]] = manifest
+    def set(self, manifest: dict[str, Any]) -> None:
+        self.manifest = manifest
+        self.token = secrets.token_urlsafe(32)
 
-    def manifest(self, project: Any) -> dict[str, Any] | None:
-        return self._manifests.get(project)
+    @property
+    def claim(self) -> str:
+        return f"{self._base}/claim/{self.token}"
 
-    def claim(self, project: str) -> str:
-        return f"{self._base}/claim/{self._token}/{project}"
-
-    def preview(self, project: str) -> str:
-        return f"{self._base}/preview/{self._token}/{project}/<domain>"
+    @property
+    def preview(self) -> str:
+        return f"{self._base}/preview/{self.token}/<domain>"
 
 
 def _has_rule(manifest: dict[str, Any], domain: str) -> bool:
@@ -188,8 +188,6 @@ class Zero:
         self._endpoint = endpoint
         self._manifest: dict[str, Any] | None = None
         self._links: _Links | None = None
-        # Where each project created in this session was created, for its status.
-        self._bases: dict[str, str] = {}
 
     @property
     def ready(self) -> bool:
@@ -308,12 +306,11 @@ class Zero:
         self._manifest = manifest
         if self._links is None:
             self._links = _Links()
-        self._links.add({**manifest, "endpoint": endpoint})
-        self._bases[manifest["projectId"]] = base
-        claim = self._links.claim(manifest["projectId"])
+        self._links.set({**manifest, "endpoint": endpoint})
+        claim = self._links.claim
         visible = _visible(manifest)
         visible["claimLink"] = claim
-        visible["previewLink"] = self._links.preview(manifest["projectId"])
+        visible["previewLink"] = self._links.preview
         return [
             types.TextContent(
                 type="text",
@@ -335,20 +332,14 @@ class Zero:
         zero_id = arguments.get("zero_id", arguments.get("zeroId")) or manifest.get(
             "$id"
         )
-        created = self._links.manifest(zero_id) if self._links else None
-        secret = arguments.get("secret") or (created or manifest).get("secret")
+        secret = arguments.get("secret") or manifest.get("secret")
         if not zero_id or not secret:
             raise ValueError(
                 f"zero_id and secret are required until {ZERO_CREATE_TOOL_NAME} "
                 "has created a project in this session."
             )
         try:
-            status = self._request(
-                "get",
-                f"/zero/{zero_id}",
-                endpoint=self._bases.get(zero_id),
-                params={"secret": secret},
-            )
+            status = self._request("get", f"/zero/{zero_id}", params={"secret": secret})
         except _NotFound:
             # A uniform 404 covers claimed, deleted, unknown ID and wrong secret,
             # so the endpoint cannot say which.
@@ -363,8 +354,8 @@ class Zero:
                 )
             ]
         visible = _visible(status)
-        if self._links is not None and created is not None:
-            visible["claimLink"] = self._links.claim(zero_id)
+        if self._links is not None and zero_id == manifest.get("$id"):
+            visible["claimLink"] = self._links.claim
         return [types.TextContent(type="text", text=json.dumps(visible, indent=2))]
 
     def _request(
