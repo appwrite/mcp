@@ -2438,10 +2438,10 @@ class ZeroModeTests(unittest.TestCase):
         self.assertIn(claim, text.split("\n")[0])
         # The sentence agents repeat gives both deadlines: when the project stops
         # working and when it must be claimed.
-        self.assertRegex(
+        self.assertIn(
+            f"works until {zero_module._utc(manifest['expiresAt'])}. Open {claim} "
+            "and sign in before 2026-11-06 00:00 UTC to keep it.",
             text.split("\n")[0],
-            r"works until \d{4}-\d\d-\d\d \d\d:\d\d UTC\. Open .* sign in before "
-            r"2026-11-06 00:00 UTC to keep it\.",
         )
         self.assertTrue(claim.startswith("http://127.0.0.1:"))
         self.assertTrue(preview.endswith("/<domain>"))
