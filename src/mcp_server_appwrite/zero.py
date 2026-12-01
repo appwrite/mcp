@@ -732,9 +732,15 @@ class Zero:
             raise _Disabled()
         message = body.get("message", "") if isinstance(body, dict) else ""
         if response.status_code == 429:
+            retry = _retry_at(response)
+            after = (
+                f"{retry} Until then, {_SIGN_UP}."
+                if retry
+                else f" Try again later, or {_SIGN_UP}."
+            )
             guidance = (
                 "Too many Appwrite Zero projects were created from this network "
-                f"today.{_retry_at(response)} Until then, {_SIGN_UP}."
+                f"today.{after}"
             )
         else:
             guidance = _ERRORS.get(error_type, "Appwrite Zero request failed.")
