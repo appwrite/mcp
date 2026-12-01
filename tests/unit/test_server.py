@@ -2798,6 +2798,17 @@ class ZeroModeTests(unittest.TestCase):
                 "Try again after 2027-01-01 00:00 UTC. Until then, ask the user to sign up",
             ),
             (
+                (
+                    429,
+                    {
+                        "message": "Too many.",
+                        "code": 429,
+                        "type": "general_rate_limit_exceeded",
+                    },
+                ),
+                "network today. Try again later, or ask the user to sign up",
+            ),
+            (
                 (503, {"message": "Busy.", "code": 503, "type": "zero_unavailable"}),
                 "no capacity right now. Try again in a few minutes",
             ),
