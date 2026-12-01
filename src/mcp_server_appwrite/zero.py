@@ -105,6 +105,9 @@ _ERRORS = {
     ),
 }
 
+# Failed creates in a row before the session stops trying.
+_CREATE_ATTEMPTS = 2
+
 # The API key fails with these once the build window has ended.
 _EXPIRED_ERRORS = frozenset({"project_key_expired", "zero_expired"})
 
@@ -304,6 +307,9 @@ class Zero:
         self._endpoint = endpoint
         self._manifest: dict[str, Any] | None = None
         self._links: _Links | None = None
+        # Failed creates in a row. Each one counts against the per-network daily
+        # limit, so the session stops trying after _CREATE_ATTEMPTS.
+        self._failures = 0
 
     @property
     def ready(self) -> bool:
@@ -573,6 +579,13 @@ class Zero:
                 "instead of creating another. Appwrite allows only a few Zero "
                 "projects per network a day."
             )
+        if self._failures >= _CREATE_ATTEMPTS:
+            raise RuntimeError(
+                f"Creating an Appwrite Zero project failed {self._failures} times in "
+                "a row, and each attempt counts against the few allowed per network "
+                f"a day. Stop retrying: {_SIGN_UP}, or try again in a new session "
+                "later."
+            )
         base = self._configured
         if region is not None:
             if region not in _REGIONS:
@@ -587,9 +600,11 @@ class Zero:
                 )
             base = DEFAULT_ENDPOINT.replace("://", f"://{region}.", 1)
         try:
+            self._failures += 1
             manifest = self._request(
                 "post", "/zero", endpoint=base, json={"source": ZERO_SOURCE}
             )
+            self._failures = 0
         except httpx.TimeoutException as exc:
             raise TimeoutError(
                 "Appwrite is busy creating Zero projects and did not answer within "
@@ -742,8 +757,15 @@ class Zero:
                 "Too many Appwrite Zero projects were created from this network "
                 f"today.{after}"
             )
+        elif error_type in _ERRORS:
+            guidance = _ERRORS[error_type]
+        elif response.status_code >= 500:
+            guidance = (
+                "Appwrite had a temporary server problem. Wait a minute, then retry "
+                f"once. If that fails too, stop and {_SIGN_UP}; do not keep retrying."
+            )
         else:
-            guidance = _ERRORS.get(error_type, "Appwrite Zero request failed.")
+            guidance = "Appwrite Zero request failed."
         details = [f"code={response.status_code}"]
         if error_type:
             details.append(f"type={error_type}")
