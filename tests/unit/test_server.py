@@ -2529,8 +2529,13 @@ class ZeroModeTests(unittest.TestCase):
                 "appwrite_call_tool", {"tool_name": "users_list"}
             )
             operator.execute_public_tool("appwrite_get_zero_project", {})
+            # A later project elsewhere leaves the first one's status on its host.
+            operator.execute_public_tool("appwrite_create_zero_project", {})
+            operator.execute_public_tool(
+                "appwrite_get_zero_project", {"zero_id": "zero-project"}
+            )
 
-        zero, users, status = self.requests
+        zero, users, status, later, earlier = self.requests
         regional = f"fra.zero.test:{port}"
         self.assertEqual(zero["path"], "/v1/zero")
         self.assertEqual(zero["headers"]["host"], regional)
@@ -2538,6 +2543,9 @@ class ZeroModeTests(unittest.TestCase):
         self.assertEqual(users["headers"]["x-appwrite-key"], "zero-key")
         self.assertEqual(status["headers"]["host"], regional)
         self.assertEqual(status["path"], "/v1/zero/zero-project?secret=zero-secret")
+        self.assertEqual(later["headers"]["host"], f"zero.test:{port}")
+        self.assertEqual(earlier["headers"]["host"], regional)
+        self.assertEqual(earlier["path"], status["path"])
 
     def test_region_with_a_custom_endpoint_is_refused_before_any_request(self):
         with self.assertRaisesRegex(ValueError, "APPWRITE_ENDPOINT"):

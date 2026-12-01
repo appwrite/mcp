@@ -188,6 +188,8 @@ class Zero:
         self._endpoint = endpoint
         self._manifest: dict[str, Any] | None = None
         self._links: _Links | None = None
+        # Where each project created in this session was created, for its status.
+        self._bases: dict[str, str] = {}
 
     @property
     def ready(self) -> bool:
@@ -307,6 +309,7 @@ class Zero:
         if self._links is None:
             self._links = _Links()
         self._links.add({**manifest, "endpoint": endpoint})
+        self._bases[manifest["projectId"]] = base
         claim = self._links.claim(manifest["projectId"])
         visible = _visible(manifest)
         visible["claimLink"] = claim
@@ -340,7 +343,12 @@ class Zero:
                 "has created a project in this session."
             )
         try:
-            status = self._request("get", f"/zero/{zero_id}", params={"secret": secret})
+            status = self._request(
+                "get",
+                f"/zero/{zero_id}",
+                endpoint=self._bases.get(zero_id),
+                params={"secret": secret},
+            )
         except _NotFound:
             # A uniform 404 covers claimed, deleted, unknown ID and wrong secret,
             # so the endpoint cannot say which.
