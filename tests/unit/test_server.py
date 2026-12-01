@@ -2436,6 +2436,13 @@ class ZeroModeTests(unittest.TestCase):
         self.assertEqual(manifest["claimBy"], "2026-11-06T00:00:00.000+00:00")
         claim, preview = manifest["claimLink"], manifest["previewLink"]
         self.assertIn(claim, text.split("\n")[0])
+        # The sentence agents repeat gives both deadlines: when the project stops
+        # working and when it must be claimed.
+        self.assertRegex(
+            text.split("\n")[0],
+            r"works until \d{4}-\d\d-\d\d \d\d:\d\d UTC\. Open .* sign in before "
+            r"2026-11-06 00:00 UTC to keep it\.",
+        )
         self.assertTrue(claim.startswith("http://127.0.0.1:"))
         self.assertTrue(preview.endswith("/<domain>"))
 
