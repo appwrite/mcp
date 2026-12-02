@@ -85,6 +85,7 @@ from .events import protocol as events
 from .events.ingress import Ingress
 from .events.streams import Streams
 from .events.subscriptions import Subscriptions
+from .feedback import Feedback
 from .headers import environment, scoped, set_environment
 from .instructions import build_instructions, load_description
 from .operator import Operator, ToolOutput, _parse_tool_name
@@ -1881,6 +1882,25 @@ def build_operator(
         store_results=store_results,
         notice=notice,
         zero=zero,
+        feedback=(
+            Feedback(_send_feedback)
+            if client is None and flags.enabled(flags.FEEDBACK)
+            else None
+        ),
+    )
+
+
+def _send_feedback(report: dict[str, Any]) -> dict[str, Any]:
+    """File an agent's report as an ``mcp`` growth conversation, as the caller."""
+    client = resolve_client()
+    return client.call(
+        "post",
+        "/growth/conversations",
+        headers={
+            "content-type": "application/json",
+            "X-Appwrite-Project": client.get_config("project"),
+        },
+        params=report,
     )
 
 

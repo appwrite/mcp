@@ -1131,7 +1131,9 @@ class Cloud:
     reaches it with a caller's OAuth token, or with the project API key the
     stdio transport sends as ``X-Appwrite-Key`` (granted like a token).
 
-    Only what ``events/subscribe`` and ``events/unsubscribe`` call is served:
+    Only what ``events/subscribe``, ``events/unsubscribe`` and the operator
+    tools call is served, plus growth's ``mcp`` conversations that
+    ``appwrite_send_feedback`` files:
     the console project lookup ``resolve_client`` makes for regions, the
     resource reads that authorize a subscription, and ``/v1/webhooks``. Each
     request is checked the way Appwrite checks it: an unknown project is
@@ -1157,6 +1159,8 @@ class Cloud:
         self._interleavings: list[Interleaving] = []
         self.requests: list[tuple[str, str, str | None]] = []
         """``(method, path, bearer token)`` of every request, in order."""
+        self.conversations: list[dict[str, Any]] = []
+        """Bodies of every ``POST /v1/growth/conversations`` Cloud accepted."""
         self._headers: list[tuple[str, str, dict[str, str]]] = []
         cloud = self
 
@@ -1354,6 +1358,28 @@ class Cloud:
                     "version": self.VERSION,
                 }
 
+    def _conversation(
+        self,
+        headers: Mapping[str, str],
+        grant: tuple[frozenset[str], frozenset[str]] | None,
+        payload: Mapping[str, Any],
+    ) -> tuple[int, Any]:
+        """Growth's ``mcp`` conversation: a console session is required, and
+        ``kind`` and ``task`` are required attributes."""
+        if headers.get("x-appwrite-project") != "console" or grant is None:
+            raise _Refusal(400, "general_argument_invalid", "Requires a session")
+        attributes = payload.get("attributes") or {}
+        if (
+            payload.get("type") != "mcp"
+            or not payload.get("message")
+            or attributes.get("kind")
+            not in ("missing", "broken", "confusing", "docs", "idea")
+            or not attributes.get("task")
+        ):
+            raise _Refusal(400, "general_argument_invalid", "Invalid conversation")
+        self.conversations.append(dict(payload))
+        return 201, {"type": "mcp", "email": "jane@example.com", "organizationId": ""}
+
     def _route(
         self,
         method: str,
@@ -1364,6 +1390,8 @@ class Cloud:
         payload: Mapping[str, Any],
     ) -> tuple[int, Any]:
         grant = self._grants.get(token or "")
+        if method == "POST" and path == "/v1/growth/conversations":
+            return self._conversation(headers, grant, payload)
         region = re.fullmatch(r"/v1/projects/([^/]+)", path)
         if method == "GET" and region:
             if grant is None or region.group(1) not in grant[0]:
