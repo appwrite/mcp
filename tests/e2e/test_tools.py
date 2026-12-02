@@ -18,6 +18,7 @@ the project's own ID.
 import base64
 import hashlib
 import json
+import socket
 import unittest
 from typing import Any
 from unittest import mock
@@ -419,8 +420,29 @@ class ToolsFlow(unittest.TestCase):
             self.text(result),
         )
 
+        # A search that finds nothing is counted, without its query.
+        empty = collector().count("mcp.tool.search.empty", client_id="other")
+        result = self.call("appwrite_search_tools", {"query": "zzqx qqzx"})
+        self.assertFalse(result.get("isError"), result)
+        self.assertIn("No Appwrite tools matched", self.text(result))
+        self.assertEqual(
+            collector().wait("mcp.tool.search.empty", empty + 1, client_id="other"),
+            empty + 1,
+        )
+
     def test_reads_and_writes_run_only_through_their_own_tool(self):
-        wrong = collector().count("mcp.tool.errors", error_category="wrong_call_tool")
+        wrong = collector().count(
+            "mcp.tool.errors",
+            error_category="wrong_call_tool",
+            catalog_tool="webhooks_create",
+            client_id="other",
+        )
+        invalid = collector().count(
+            "mcp.tool.errors", error_category="input_validation"
+        )
+        unknown = collector().count(
+            "mcp.tool.errors", error_category="input_validation", catalog_tool="unknown"
+        )
         listed = cloud.calls("GET", "/v1/webhooks")
         created = cloud.calls("POST", "/v1/webhooks")
 
@@ -519,9 +541,125 @@ class ToolsFlow(unittest.TestCase):
 
         self.assertEqual(
             collector().wait(
-                "mcp.tool.errors", wrong + 2, error_category="wrong_call_tool"
+                "mcp.tool.errors",
+                wrong + 1,
+                error_category="wrong_call_tool",
+                catalog_tool="webhooks_create",
+                client_id="other",
             ),
-            wrong + 2,
+            wrong + 1,
+        )
+
+        # Mistakes in the call's own input are the model's to fix, not
+        # internal errors. A tool the catalog does not have is labeled
+        # unknown, so a caller cannot mint label values.
+        for arguments in (
+            {"tool_name": "webhooks_invent", "project_id": PROJECT},
+            {"tool_name": "webhooks_list", "project_id": PROJECT, "arguments": "{"},
+            {
+                "tool_name": "webhooks_list",
+                "project_id": PROJECT,
+                "arguments": {"color": "blue"},
+            },
+        ):
+            with self.subTest(arguments=arguments):
+                result = self.call("appwrite_call_tool", arguments)
+                self.assertTrue(result["isError"])
+        # So is a file URL the server refuses to fetch.
+        result = self.call(
+            "appwrite_call_write_tool",
+            {
+                "tool_name": "storage_create_file",
+                "project_id": PROJECT,
+                "arguments": {
+                    "bucket_id": "photos",
+                    "file_id": "unique()",
+                    "file": {"url": "http://127.0.0.1/avatar.png"},
+                },
+                "confirm_write": True,
+                "reason": "Upload the team avatar",
+            },
+        )
+        self.assertTrue(result["isError"])
+        self.assertIn("private, loopback", self.text(result))
+
+        def upload(url: str) -> dict[str, Any]:
+            return self.call(
+                "appwrite_call_write_tool",
+                {
+                    "tool_name": "storage_create_file",
+                    "project_id": PROJECT,
+                    "arguments": {
+                        "bucket_id": "photos",
+                        "file_id": "unique()",
+                        "file": {"url": url},
+                    },
+                    "confirm_write": True,
+                    "reason": "Upload the team avatar",
+                },
+            )
+
+        # A host that does not exist is the model's mistake too; a resolver
+        # that failed for now is the server's.
+        def lookup(code: int) -> Any:
+            def fail(*_: Any, **__: Any) -> Any:
+                raise socket.gaierror(code, "lookup failed")
+
+            return mock.patch("socket.getaddrinfo", fail)
+
+        with lookup(socket.EAI_NONAME):
+            self.assertTrue(upload("https://avatars.example/a.png")["isError"])
+        internal = collector().count("mcp.tool.errors", error_category="internal")
+        with lookup(socket.EAI_AGAIN):
+            self.assertTrue(upload("https://avatars.example/a.png")["isError"])
+        self.assertEqual(
+            collector().wait(
+                "mcp.tool.errors", invalid + 5, error_category="input_validation"
+            ),
+            invalid + 5,
+        )
+        self.assertEqual(
+            collector().wait(
+                "mcp.tool.errors", internal + 1, error_category="internal"
+            ),
+            internal + 1,
+        )
+        self.assertEqual(
+            collector().count(
+                "mcp.tool.errors",
+                error_category="input_validation",
+                catalog_tool="unknown",
+            ),
+            unknown + 1,
+        )
+
+    def test_deprecated_tools_are_counted(self):
+        deprecated = collector().count(
+            "mcp.tool.deprecated", catalog_tool="databases_list_documents"
+        )
+        self.call(
+            "appwrite_call_tool",
+            {
+                "tool_name": "databases_list_documents",
+                "project_id": PROJECT,
+                "arguments": {"database_id": "main", "collection_id": "posts"},
+            },
+        )
+        self.call(
+            "appwrite_call_tool",
+            {"tool_name": "webhooks_list", "project_id": PROJECT},
+        )
+        self.assertEqual(
+            collector().wait(
+                "mcp.tool.deprecated",
+                deprecated + 1,
+                catalog_tool="databases_list_documents",
+                client_id="other",
+            ),
+            deprecated + 1,
+        )
+        self.assertEqual(
+            collector().count("mcp.tool.deprecated", catalog_tool="webhooks_list"), 0
         )
 
     def test_binary_reads_reach_the_project(self):
@@ -596,6 +734,11 @@ class ToolsFlow(unittest.TestCase):
 
     def test_deletes_wait_for_the_user_when_the_client_can_ask(self):
         deleted = cloud.calls("DELETE", "/v1/webhooks/e2e-approval")
+        outcomes = ("offered", "accepted", "declined", "cancelled")
+        answered = {
+            outcome: collector().count("mcp.elicitation", outcome=outcome)
+            for outcome in outcomes
+        }
         delete = {
             "name": "appwrite_call_write_tool",
             "arguments": {
@@ -771,6 +914,19 @@ class ToolsFlow(unittest.TestCase):
                 ].startswith("Allow videos_create_rendition?")
             )
             self.assertEqual(cloud.calls("POST", path), rendered)
+
+        # Every form offered and every answer is counted.
+        for outcome, added in zip(outcomes, (4, 2, 1, 1)):
+            self.assertEqual(
+                collector().wait(
+                    "mcp.elicitation",
+                    answered[outcome] + added,
+                    outcome=outcome,
+                    client_id="other",
+                ),
+                answered[outcome] + added,
+                outcome,
+            )
 
         # A client that cannot show a form keeps the confirm_write flow alone.
         result = self.call("appwrite_call_write_tool", delete["arguments"])

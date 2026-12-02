@@ -16,6 +16,7 @@ from appwrite_console.exception import AppwriteException
 ErrorCategory = Literal[
     "write_confirmation",
     "wrong_call_tool",
+    "input_validation",
     "appwrite_4xx",
     "appwrite_5xx",
     "sdk_validation",
@@ -27,6 +28,7 @@ ERROR_CATEGORIES: frozenset[str] = frozenset(
     {
         "write_confirmation",
         "wrong_call_tool",
+        "input_validation",
         "appwrite_4xx",
         "appwrite_5xx",
         "sdk_validation",
@@ -58,6 +60,12 @@ class WrongCallTool(ValueError):
     """A hidden tool was called through the public tool for the other
     classification: a mutation through the read-only call tool, or a read
     through the write call tool."""
+
+
+class InvalidToolInput(ValueError):
+    """A tool call's own input is wrong: a missing or unknown ``tool_name``,
+    arguments the tool does not take or that are not valid JSON, a query too
+    short to search. The model can fix it from the message; nothing failed."""
 
 
 class HostedBinaryResponseTooLarge(ValueError):
@@ -96,6 +104,9 @@ def classify_tool_error(exc: BaseException) -> ErrorCategory:
 
     if any(isinstance(item, WrongCallTool) for item in chain):
         return "wrong_call_tool"
+
+    if any(isinstance(item, InvalidToolInput) for item in chain):
+        return "input_validation"
 
     if any(isinstance(item, HostedBinaryResponseTooLarge) for item in chain):
         return "response_too_large"

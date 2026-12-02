@@ -33,6 +33,7 @@ from appwrite_console.enums.browser import Browser
 from appwrite_console.exception import AppwriteException
 from appwrite_console.input_file import InputFile
 from appwrite_console.service import Service as _SdkService
+from appwrite_console.utils.deprecated import deprecated
 from dotenv import find_dotenv, load_dotenv
 from mcp import MCPError
 from mcp.server import NotificationOptions, Server, ServerRequestContext
@@ -77,6 +78,7 @@ from .context import (
 from .docs_search import DocsSearch
 from .error_classification import (
     HostedBinaryResponseTooLarge,
+    InvalidToolInput,
     WriteDeclined,
     is_response_parse_error,
 )
@@ -122,6 +124,16 @@ def _discover_service_classes() -> dict[str, type]:
 
 # Maps the MCP service name (tool-name prefix) to its Appwrite SDK service class.
 SERVICE_CLASSES: dict[str, type] = _discover_service_classes()
+
+# The SDK's ``@deprecated`` wraps every method in the same inner function, so a
+# deprecated method is one whose code is that wrapper's.
+_DEPRECATED_CODE = getattr(deprecated(lambda: None), "__code__")
+
+_ELICITATION_OUTCOMES: dict[str, telemetry.ElicitationOutcome] = {
+    "accept": "accepted",
+    "decline": "declined",
+    "cancel": "cancelled",
+}
 
 
 @dataclass(frozen=True)
@@ -525,7 +537,7 @@ def _coerce_enum(enum_type: type[Enum], value: Any, param_name: str) -> Any:
         return enum_type(value).value
     except ValueError as exc:
         valid_values = ", ".join(str(member.value) for member in enum_type)
-        raise ValueError(
+        raise InvalidToolInput(
             f"Invalid value for '{param_name}'. Expected one of: {valid_values}"
         ) from exc
 
@@ -567,6 +579,14 @@ def _ascii_hostname(host: str) -> str:
         return host
 
 
+_MISSING_HOST_ERRORS = frozenset(
+    code
+    for code in (socket.EAI_NONAME, getattr(socket, "EAI_NODATA", None))
+    if code is not None
+)
+"""``getaddrinfo`` errors that mean the host does not exist."""
+
+
 def _pin_fetch_target(url: str) -> _PinnedFetchTarget:
     """Resolve once, refuse non-public IPs, and pin TCP to a validated address.
 
@@ -579,29 +599,34 @@ def _pin_fetch_target(url: str) -> _PinnedFetchTarget:
     """
     parts = urlsplit(url)
     if parts.scheme not in ("http", "https"):
-        raise ValueError(
+        raise InvalidToolInput(
             f"Unsupported URL scheme '{parts.scheme}' — only http and https are allowed."
         )
     host = parts.hostname
     if not host:
-        raise ValueError("URL is missing a host.")
+        raise InvalidToolInput("URL is missing a host.")
 
     try:
         port = parts.port or (443 if parts.scheme == "https" else 80)
     except ValueError as exc:
-        raise ValueError("URL has an invalid port.") from exc
+        raise InvalidToolInput("URL has an invalid port.") from exc
 
     try:
         infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except socket.gaierror as exc:
-        raise ValueError(f"Could not resolve host '{host}'.") from exc
+        # A host that does not exist is the model's mistake; a lookup that
+        # failed for now (EAI_AGAIN, a resolver outage) is ours.
+        missing = exc.errno in _MISSING_HOST_ERRORS
+        raise (InvalidToolInput if missing else ValueError)(
+            f"Could not resolve host '{host}'."
+        ) from exc
     if not infos:
         raise ValueError(f"Could not resolve host '{host}'.")
 
     addrs = [str(info[4][0]) for info in infos]
     for addr in addrs:
         if not egress.permitted(ipaddress.ip_address(addr)):
-            raise ValueError(
+            raise InvalidToolInput(
                 "Refusing to fetch a URL that resolves to a private, loopback, or "
                 "link-local address."
             )
@@ -714,7 +739,7 @@ def _fetch_input_file(url: str, param_name: str) -> InputFile:
                     declared = resp.headers.get("content-length")
                     if declared is not None and declared.isdigit():
                         if int(declared) > MAX_FETCH_BYTES:
-                            raise ValueError(
+                            raise InvalidToolInput(
                                 f"File at URL for '{param_name}' is too large "
                                 f"({declared} bytes); max is {MAX_FETCH_BYTES} bytes."
                             )
@@ -724,7 +749,7 @@ def _fetch_input_file(url: str, param_name: str) -> InputFile:
                     for chunk in resp.iter_bytes():
                         total += len(chunk)
                         if total > MAX_FETCH_BYTES:
-                            raise ValueError(
+                            raise InvalidToolInput(
                                 f"File at URL for '{param_name}' exceeds the max of "
                                 f"{MAX_FETCH_BYTES} bytes."
                             )
@@ -749,22 +774,24 @@ def _coerce_inline_content(value: Mapping, param_name: str) -> InputFile:
     filename = value.get("filename")
     content = value.get("content")
     if content is None:
-        raise ValueError(f"Missing inline 'content' for '{param_name}'.")
+        raise InvalidToolInput(f"Missing inline 'content' for '{param_name}'.")
     encoding = str(value.get("encoding", "utf-8")).lower()
     if encoding == "base64":
         try:
             data = base64.b64decode(content)
         except Exception as exc:
-            raise ValueError(f"Invalid base64 content for '{param_name}'.") from exc
+            raise InvalidToolInput(
+                f"Invalid base64 content for '{param_name}'."
+            ) from exc
     elif encoding == "utf-8":
         data = str(content).encode("utf-8")
     else:
-        raise ValueError(
+        raise InvalidToolInput(
             f"Invalid encoding for '{param_name}'. Expected 'utf-8' or 'base64'."
         )
 
     if len(data) > MAX_INLINE_BYTES:
-        raise ValueError(
+        raise InvalidToolInput(
             f"Inline content for '{param_name}' is too large "
             f"({len(data)} bytes, max {MAX_INLINE_BYTES}). For larger files pass "
             '{"url": "https://..."} so the server can download it directly.'
@@ -775,7 +802,7 @@ def _coerce_inline_content(value: Mapping, param_name: str) -> InputFile:
 
 def _coerce_path(path: str, param_name: str) -> InputFile:
     if _UPLOAD_TRANSPORT != "stdio":
-        raise ValueError(HOSTED_PATH_GUIDANCE.format(param=param_name))
+        raise InvalidToolInput(HOSTED_PATH_GUIDANCE.format(param=param_name))
     return InputFile.from_path(path)
 
 
@@ -789,7 +816,7 @@ def _coerce_input_file(value: Any, param_name: str) -> InputFile:
         return _coerce_path(value, param_name)
 
     if not isinstance(value, Mapping):
-        raise ValueError(
+        raise InvalidToolInput(
             f"Invalid value for '{param_name}'. Provide a public URL string, a `url`, or "
             "an object with `filename` and `content`."
         )
@@ -807,7 +834,7 @@ def _coerce_input_file(value: Any, param_name: str) -> InputFile:
     if filename and content is not None:
         return _coerce_inline_content(value, param_name)
 
-    raise ValueError(
+    raise InvalidToolInput(
         f"Invalid value for '{param_name}'. Provide `url`, or both `filename` and "
         "`content`."
     )
@@ -902,7 +929,7 @@ def _normalize_argument_keys(
         if existing_source and existing_source != key:
             existing_value = normalized_arguments[target_key]
             if existing_value != value:
-                raise ValueError(
+                raise InvalidToolInput(
                     f"Conflicting values provided for '{target_key}' via '{existing_source}' and '{key}'."
                 )
             continue
@@ -920,7 +947,7 @@ def _validate_argument_keys(
     required = definition.input_schema.get("required", []) if definition else []
     missing_names = sorted(name for name in required if name not in arguments)
     if missing_names:
-        raise ValueError(
+        raise InvalidToolInput(
             f"Missing required arguments for {tool_name}: {', '.join(missing_names)}."
         )
 
@@ -945,7 +972,7 @@ def _validate_argument_keys(
 
     hint_text = f" Suggestions: {', '.join(hints)}." if hints else ""
     allowed_preview = ", ".join(sorted(expected_names)) or "none"
-    raise ValueError(
+    raise InvalidToolInput(
         f"Unsupported arguments for {tool_name}: {', '.join(unexpected_names)}. "
         f"Allowed arguments: {allowed_preview}.{hint_text}"
     )
@@ -1144,7 +1171,7 @@ def execute_registered_tool(
         # for another environment must not land there instead.
         configured = environment(client)
         acting_in = f"environment {configured}" if configured else "the project itself"
-        raise ValueError(
+        raise InvalidToolInput(
             f"This server acts in {acting_in}, as configured by "
             "APPWRITE_ENVIRONMENT_ID. To act in environment "
             f"{environment_id}, start a server with "
@@ -1158,6 +1185,8 @@ def execute_registered_tool(
         # full response models reject, so the payload is passed through untyped.
         setattr(service, "_parse_response", _untyped_response)
     bound_method = getattr(service, method_name)
+    if getattr(bound_method, "__code__", None) is _DEPRECATED_CODE:
+        telemetry.record_deprecated(name)
     bounded_binary = (
         hosted and inspect.signature(bound_method).return_annotation is bytes
     )
@@ -1462,7 +1491,11 @@ def build_mcp_server(
             if approval is not None and confirmation.supported(ctx):
                 answer = confirmation.answer(params)
                 if answer is None:
+                    telemetry.record_elicitation("offered")
                     return confirmation.request(approval)
+                telemetry.record_elicitation(
+                    _ELICITATION_OUTCOMES.get(answer, "declined")
+                )
                 if answer != "accept":
                     raise WriteDeclined(
                         "The user did not approve this change, so it was not made. "

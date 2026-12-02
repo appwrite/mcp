@@ -53,10 +53,12 @@ import sys
 import threading
 import time
 from contextvars import ContextVar
-from typing import Any, Iterable
+from typing import Any, Iterable, Literal
 
 from .constants import ACTIVE_WINDOW_SECONDS, KNOWN_MCP_CLIENTS
 from .error_classification import ERROR_CATEGORIES, ErrorCategory
+
+ElicitationOutcome = Literal["offered", "accepted", "declined", "cancelled"]
 
 _enabled = False
 _lock = threading.Lock()
@@ -254,8 +256,8 @@ def _build_instruments(meter: Any, transport: str, version: str) -> None:
         "mcp.tool.errors",
         unit="{error}",
         description=(
-            "Failed public operator tool invocations by exception type and "
-            "operational category."
+            "Failed public operator tool invocations by exception type, "
+            "operational category, client and catalog tool."
         ),
     )
     _instruments["tool_inflight"] = meter.create_up_down_counter(
@@ -279,6 +281,24 @@ def _build_instruments(meter: Any, transport: str, version: str) -> None:
         "mcp.tool.hallucination",
         unit="{call}",
         description="Calls to tools that do not exist (hallucinated tool names).",
+    )
+    _instruments["tool_search_empty"] = meter.create_counter(
+        "mcp.tool.search.empty",
+        unit="{search}",
+        description="appwrite_search_tools calls that matched no catalog tool.",
+    )
+    _instruments["tool_deprecated"] = meter.create_counter(
+        "mcp.tool.deprecated",
+        unit="{call}",
+        description="Catalog tool calls that ran a deprecated Appwrite SDK method.",
+    )
+    _instruments["elicitation"] = meter.create_counter(
+        "mcp.elicitation",
+        unit="{request}",
+        description=(
+            "Write approval forms offered to the user, and how the user "
+            "answered (accepted, declined, cancelled)."
+        ),
     )
 
     _instruments["events_ingress"] = meter.create_counter(
@@ -704,10 +724,12 @@ def record_tool_call(
     *,
     error_type: str | None = None,
     error_category: ErrorCategory | None = None,
+    catalog_tool: str | None = None,
     input_chars: int | None = None,
     output_chars: int | None = None,
 ) -> None:
-    """Finish a tool call started with ``tool_call_started``."""
+    """Finish a tool call started with ``tool_call_started``. ``catalog_tool``
+    is the hidden tool a call tool ran: a catalog name, or ``unknown``."""
     client = current_client_id()
     _safe_add("tool_inflight", -1, {"tool_name": tool_name})
     _safe_add("tool_inflight_total", -1, {})
@@ -726,6 +748,8 @@ def record_tool_call(
                 "tool_name": tool_name,
                 "error_type": error_type or "unknown",
                 "error_category": category,
+                "client_id": client,
+                "catalog_tool": catalog_tool,
             },
         )
 
@@ -785,6 +809,27 @@ def record_hallucination(attempted_tool: Any) -> None:
             "client_id": current_client_id(),
         },
     )
+
+
+def record_search_empty() -> None:
+    """An ``appwrite_search_tools`` call matched nothing. The query itself is
+    never a label."""
+    _safe_add("tool_search_empty", 1, {"client_id": current_client_id()})
+
+
+def record_deprecated(catalog_tool: str) -> None:
+    """A catalog tool ran a deprecated SDK method, such as the legacy
+    Databases API. ``catalog_tool`` is a registered catalog name."""
+    _safe_add(
+        "tool_deprecated",
+        1,
+        {"catalog_tool": catalog_tool, "client_id": current_client_id()},
+    )
+
+
+def record_elicitation(outcome: ElicitationOutcome) -> None:
+    """A write approval form was offered, or the user answered one."""
+    _safe_add("elicitation", 1, {"outcome": outcome, "client_id": current_client_id()})
 
 
 def record_ingress(outcome: str, reason: str | None, event: str | None) -> None:
