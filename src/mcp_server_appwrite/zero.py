@@ -350,7 +350,9 @@ class Zero:
                     "the user; you can also fetch it yourself, since it redirects. "
                     "Use this only when the user has no Appwrite project of their own. "
                     "Pass region to choose where the project lives; by default it "
-                    "is the region nearest to this machine."
+                    "is the region nearest to this machine. Pass name to name the "
+                    "project after what you are building; the user sees it again "
+                    "when claiming and can change it."
                 ),
                 input_schema={
                     "type": "object",
@@ -359,6 +361,11 @@ class Zero:
                             "type": "string",
                             "enum": _REGIONS,
                             "description": "Appwrite Cloud region for the project. Defaults to the nearest one.",
+                        },
+                        "name": {
+                            "type": "string",
+                            "maxLength": 128,
+                            "description": "Project name, such as the app's name. Defaults to Zero project.",
                         },
                     },
                     "additionalProperties": False,
@@ -444,7 +451,7 @@ class Zero:
 
     def execute(self, name: str, arguments: dict[str, Any]) -> ToolOutput:
         if name == ZERO_CREATE_TOOL_NAME:
-            return self._create(arguments.get("region"))
+            return self._create(arguments.get("region"), arguments.get("name"))
         if name == ZERO_GET_TOOL_NAME:
             return self._get()
         if name == ZERO_EXTEND_TOOL_NAME:
@@ -570,7 +577,7 @@ class Zero:
         }
         return {key: value for key, value in data.items() if value is not None}
 
-    def _create(self, region: Any) -> list[ToolContent]:
+    def _create(self, region: Any, name: Any = None) -> list[ToolContent]:
         if self._manifest is not None and self._active():
             raise ValueError(
                 f"This session's Appwrite Zero project {self._manifest.get('$id')} "
@@ -599,11 +606,12 @@ class Zero:
                     f"{self._configured}."
                 )
             base = DEFAULT_ENDPOINT.replace("://", f"://{region}.", 1)
+        body = {"source": ZERO_SOURCE}
+        if isinstance(name, str) and name.strip():
+            body["name"] = name.strip()
         try:
             self._failures += 1
-            manifest = self._request(
-                "post", "/zero", endpoint=base, json={"source": ZERO_SOURCE}
-            )
+            manifest = self._request("post", "/zero", endpoint=base, json=body)
             self._failures = 0
         except httpx.TimeoutException as exc:
             raise TimeoutError(

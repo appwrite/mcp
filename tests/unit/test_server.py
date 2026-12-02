@@ -2404,7 +2404,9 @@ class ZeroModeTests(unittest.TestCase):
         return operator
 
     def test_create_points_later_tool_calls_at_the_zero_project(self):
-        created = self.operator.execute_public_tool("appwrite_create_zero_project", {})
+        created = self.operator.execute_public_tool(
+            "appwrite_create_zero_project", {"name": " Recipe Box "}
+        )
         text = created[0].text
         # The claim code, the claim URL that embeds it and the preview access
         # token stay out of the model's context; loopback links stand in.
@@ -2419,7 +2421,7 @@ class ZeroModeTests(unittest.TestCase):
         zero, users = self.requests
         self.assertEqual(zero["method"], "POST")
         self.assertEqual(zero["path"], "/v1/zero")
-        self.assertEqual(zero["body"], {"source": "mcp"})
+        self.assertEqual(zero["body"], {"source": "mcp", "name": "Recipe Box"})
         self.assertEqual(zero["headers"]["x-appwrite-project"], "console")
         self.assertNotIn("x-appwrite-key", zero["headers"])
         self.assertEqual(users["method"], "GET")
