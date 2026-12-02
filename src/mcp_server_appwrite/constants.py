@@ -143,6 +143,7 @@ PAID_TOOLS = frozenset(
 )
 
 DOCS_TOOL_NAME = "appwrite_search_docs"
+FEEDBACK_TOOL_NAME = "appwrite_send_feedback"
 EMBED_MODEL = "text-embedding-3-small"
 DOCS_DEFAULT_LIMIT = 5
 DOCS_MAX_LIMIT = 10

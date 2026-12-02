@@ -220,7 +220,9 @@ class ToolsFlow(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
-        cls.server = Server({"APPWRITE_ENDPOINT": cloud.endpoint}).__enter__()
+        cls.server = Server(
+            {"APPWRITE_ENDPOINT": cloud.endpoint, "MCP_FEEDBACK": "1"}
+        ).__enter__()
         cls.client = cls.server.client()
 
     @classmethod
@@ -261,6 +263,7 @@ class ToolsFlow(unittest.TestCase):
                 "appwrite_search_tools",
                 "appwrite_call_tool",
                 "appwrite_call_write_tool",
+                "appwrite_send_feedback",
             },
             set(tools),
         )
@@ -305,6 +308,96 @@ class ToolsFlow(unittest.TestCase):
             self.assertIn(
                 "environment_id", tools[name]["inputSchema"]["properties"], name
             )
+
+    def test_feedback_reaches_the_team_as_the_caller(self):
+        # Files with Appwrite, nothing else: no reads, no destruction.
+        _, response = self.client.call("tools/list")
+        tool = next(
+            tool
+            for tool in response["result"]["tools"]
+            if tool["name"] == "appwrite_send_feedback"
+        )
+        self.assertEqual(
+            {hint: tool["annotations"][hint] for hint in HINTS},
+            {
+                "readOnlyHint": False,
+                "destructiveHint": False,
+                "idempotentHint": False,
+                "openWorldHint": False,
+            },
+        )
+        filed = len(cloud.conversations)
+        report = {
+            "kind": "confusing",
+            "impact": "worked_around",
+            "task": "Create a bucket that accepts only images",
+            "description": (
+                "Search listed max_file_size, but storage_create_bucket takes "
+                "maximum_file_size. Key standard_"
+                + "a" * 32
+                + " was in the error, ask jane@example.com."
+            ),
+            "tool_name": "storage_create_bucket",
+        }
+
+        result = self.call("appwrite_send_feedback", report)
+
+        self.assertFalse(result.get("isError"), result)
+        self.assertIn(
+            "Sent to the Appwrite team as jane@example.com", self.text(result)
+        )
+        conversation = cloud.conversations[filed]
+        self.assertEqual(conversation["type"], "mcp")
+        self.assertEqual(
+            conversation["message"],
+            "Search listed max_file_size, but storage_create_bucket takes "
+            "maximum_file_size. Key [redacted] was in the error, ask [redacted].",
+        )
+        self.assertEqual(
+            {
+                key: conversation["attributes"][key]
+                for key in ("kind", "impact", "task", "tool")
+            },
+            {
+                "kind": "confusing",
+                "impact": "worked_around",
+                "task": "Create a bucket that accepts only images",
+                "tool": "storage_create_bucket",
+            },
+        )
+        self.assertTrue(conversation["attributes"]["version"])
+        self.assertEqual(
+            cloud.headers("POST", "/v1/growth/conversations")[-1]["authorization"],
+            f"Bearer {TOKEN}",
+        )
+
+        # Every free-text field is scrubbed, the tool name included.
+        self.call(
+            "appwrite_send_feedback",
+            {**report, "tool_name": "ask jane@example.com"},
+        )
+        self.assertEqual(
+            cloud.conversations[filed + 1]["attributes"]["tool"], "ask [redacted]"
+        )
+        filed += 1
+        # A key straddling the length limit is scrubbed whole, not cut first
+        # into a fragment too short to recognise.
+        padding = "x" * 110
+        self.call(
+            "appwrite_send_feedback",
+            {**report, "tool_name": f"{padding} standard_{'a' * 32}"},
+        )
+        self.assertEqual(
+            cloud.conversations[filed + 1]["attributes"]["tool"],
+            f"{padding} [redacted]",
+        )
+        filed += 1
+
+        # A report too thin to act on is refused before anything is filed.
+        for thin in ({**report, "description": "test"}, {**report, "kind": "rant"}):
+            result = self.call("appwrite_send_feedback", thin)
+            self.assertTrue(result.get("isError"), thin)
+        self.assertEqual(len(cloud.conversations), filed + 1)
 
     def test_search_names_the_call_tool_for_each_match(self):
         result = self.call(
