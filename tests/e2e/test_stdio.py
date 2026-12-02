@@ -111,7 +111,7 @@ class StdioTest(unittest.TestCase):
         self.assertGreater(self.cloud.calls("GET", "/v1/users"), 0)
 
     def test_starts_without_a_notice_when_launched_cleanly(self):
-        session = self.launch("--feedback", "1")
+        session = self.launch()
 
         self.assertIn("appwrite_call_tool", session["tools"])
         # A self-hosted server never sends feedback to Appwrite.

@@ -1915,11 +1915,8 @@ def build_operator(
         store_results=store_results,
         notice=notice,
         zero=zero,
-        feedback=(
-            Feedback(_send_feedback)
-            if client is None and flags.enabled(flags.FEEDBACK)
-            else None
-        ),
+        # Hosted only: a self-hosted server never sends feedback to Appwrite.
+        feedback=Feedback(_send_feedback) if client is None else None,
     )
 
 

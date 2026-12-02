@@ -63,16 +63,7 @@ EVENTS_PUSH = Flag(
     ),
 )
 
-FEEDBACK = Flag(
-    name="feedback",
-    env="MCP_FEEDBACK",
-    help=(
-        "Set to 1 to expose appwrite_send_feedback on the hosted server, which "
-        "files agents' reports about this server with the Appwrite team."
-    ),
-)
-
-FLAGS: tuple[Flag, ...] = (CONSOLE_URL, EVENTS, EVENTS_PUSH, FEEDBACK)
+FLAGS: tuple[Flag, ...] = (CONSOLE_URL, EVENTS, EVENTS_PUSH)
 
 ENABLED_VALUES = frozenset({"1", "true", "yes", "on"})
 """Values that switch an on/off flag on (case-insensitive)."""

@@ -221,9 +221,7 @@ class ToolsFlow(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
-        cls.server = Server(
-            {"APPWRITE_ENDPOINT": cloud.endpoint, "MCP_FEEDBACK": "1"}
-        ).__enter__()
+        cls.server = Server({"APPWRITE_ENDPOINT": cloud.endpoint}).__enter__()
         cls.client = cls.server.client()
 
     @classmethod
