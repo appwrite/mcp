@@ -371,6 +371,16 @@ class ToolsFlow(unittest.TestCase):
             f"Bearer {TOKEN}",
         )
 
+        # Every free-text field is scrubbed, the tool name included.
+        self.call(
+            "appwrite_send_feedback",
+            {**report, "tool_name": "ask jane@example.com"},
+        )
+        self.assertEqual(
+            cloud.conversations[filed + 1]["attributes"]["tool"], "ask [redacted]"
+        )
+        filed += 1
+
         # A report too thin to act on is refused before anything is filed.
         for thin in ({**report, "description": "test"}, {**report, "kind": "rant"}):
             result = self.call("appwrite_send_feedback", thin)

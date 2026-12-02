@@ -153,7 +153,7 @@ class Feedback:
             "version": SERVER_VERSION,
         }
         if isinstance(tool, str) and tool.strip():
-            attributes["tool"] = tool.strip()[:TOOL_LIMIT]
+            attributes["tool"] = scrub(tool.strip()[:TOOL_LIMIT])
         filed = self._send(
             {"type": "mcp", "message": scrub(description), "attributes": attributes}
         )
