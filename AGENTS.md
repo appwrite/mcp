@@ -37,7 +37,7 @@ Source lives in `src/mcp_server_appwrite/`:
 | `headers.py` | Per-call request headers: `X-Appwrite-Environment` (a project environment, next to the project's ID) and `X-Appwrite-Reason` (why a write is made, validated and percent-encoded as Appwrite expects). |
 | `confirmation.py` | Asks the user, through MCP elicitation, to approve deletes and paid writes (`PAID_TOOLS`) on 2026-07-28 clients that declare form elicitation: an `InputRequiredResult` first, the write on the accepted retry. Other clients keep `confirm_write` alone. |
 | `redaction.py` | Redacts the response fields Appwrite's spec marks `format: password` (carried on Console SDK model fields) from tool results, leaving a fingerprint, unless a call sets `reveal_secrets`. |
-| `feedback.py` | `appwrite_send_feedback` (behind `flags.FEEDBACK`, HTTP only): an agent reports a problem with this server (kind, impact, task, description, tool), scrubbed of credentials and emails, filed as an `mcp` conversation on Appwrite's `POST /v1/growth/conversations` with the caller's token. |
+| `feedback.py` | `appwrite_send_feedback` (HTTP only): an agent reports a problem with this server (kind, impact, task, description, tool), scrubbed of credentials and emails, filed as an `mcp` conversation on Appwrite's `POST /v1/growth/conversations` with the caller's token. |
 | `docs_search.py` | In-process semantic docs search (`appwrite_search_docs`) over a prebuilt index. |
 | `docs_server.py` | The public docs MCP server at `/docs/mcp`: `appwrite_search_docs` only, no sign-in. |
 | `docs_source.py` | Fetches the published docs (`/docs/llms.txt` + per-page `.md` exports on appwrite.io) and chunks them for the index build. |
@@ -60,10 +60,10 @@ needs no credentials. The MCP dashboard lives in `appwrite-labs/monitoring` at
 
 ### Tool surface (key design point)
 
-The server boots in a compact workflow: the client sees up to 5 tools
+The server boots in a compact workflow: the client sees up to 6 tools
 (`appwrite_get_context`, `appwrite_search_tools`, `appwrite_call_tool` for
-reads, `appwrite_call_write_tool` for everything else, and optionally
-`appwrite_search_docs`), while the full OAuth Appwrite catalog (44
+reads, `appwrite_call_write_tool` for everything else, optionally
+`appwrite_search_docs`, and on the hosted server `appwrite_send_feedback`), while the full OAuth Appwrite catalog (44
 services) stays internal and is searched at runtime. API-key stdio uses a filtered
 30-service catalog. Mutating hidden tools run only through
 `appwrite_call_write_tool` and require `confirm_write=true` and a one-line

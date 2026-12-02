@@ -7,7 +7,7 @@ already counts failed calls; what it cannot see is why a call failed, or the
 friction that ended in a successful call, and the agent is the only one who
 saw that.
 
-The tool is behind ``flags.FEEDBACK`` and only on the hosted server: a report
+The tool is only on the hosted server: a report
 is filed as an ``mcp`` conversation with Appwrite's growth API
 (``POST /v1/growth/conversations``) with the caller's own OAuth token, so it
 lands in the feedback mailbox and the team's Discord feedback forum under the

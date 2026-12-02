@@ -36,7 +36,6 @@ Flags are for testing overrides only — permanent configuration belongs in
 | `--console-url` | `MCP_CONSOLE_URL` | Send OAuth login/consent to an alternative Appwrite Console (HTTP transport only). |
 | `--events` | `MCP_EVENTS` | Advertise MCP Events, serve `events/list` and mount the Appwrite webhook ingress (HTTP transport only; needs `MCP_EVENTS_SEALING_KEYS`). See [events.md](events.md). |
 | `--events-push` | `MCP_EVENTS_PUSH` | Also offer push delivery (`events/stream`) for MCP Events (needs `--events` and `MCP_EVENTS_REDIS_URL`). See [events.md](events.md#push-delivery). |
-| `--feedback` | `MCP_FEEDBACK` | Expose `appwrite_send_feedback`, which files an agent's report about this server as an `mcp` growth conversation with the caller's token (HTTP transport only). |
 
 ### `--console-url` — test OAuth against a pre-release console
 
@@ -176,15 +175,3 @@ curl -sN http://localhost:8000/ \
 
 With the flag off, `events/list` advertises webhook only and `events/stream`
 returns `-32601` (method not found).
-
-### `--feedback` — agent feedback
-
-Adds `appwrite_send_feedback` to the hosted server's public tools. An agent calls it when a tool fails, misleads it or is missing, and the report is filed as an `mcp` conversation on Appwrite's `POST /v1/growth/conversations` with the caller's own OAuth token. It lands in the Help Scout feedback mailbox and the Discord feedback forum as `MCP: <kind> — <tool>`, sent as the signed-in user and limited per user by Appwrite. The stdio server never exposes it.
-
-```bash
-MCP_FEEDBACK=1 MCP_PUBLIC_URL=http://localhost:8000 \
-  APPWRITE_ENDPOINT=https://cloud.appwrite.io/v1 \
-  uv run mcp-server-appwrite --transport http
-```
-
-Verify: `tools/list` includes `appwrite_send_feedback`. Call it with a `kind`, `impact`, `task` and `description`, then look for the post in the feedback forum. Locally, `_APP_WEBHOOK_FEEDBACK` is empty, so the request succeeds but nothing is posted.
