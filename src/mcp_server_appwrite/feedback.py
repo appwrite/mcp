@@ -148,14 +148,14 @@ class Feedback:
         attributes = {
             "kind": kind,
             "impact": impact,
-            "task": scrub(task),
+            "task": task,
             "client": current_client_id(),
             "version": SERVER_VERSION,
         }
         if isinstance(tool, str) and tool.strip():
-            attributes["tool"] = scrub(tool.strip()[:TOOL_LIMIT])
+            attributes["tool"] = scrub(tool.strip())[:TOOL_LIMIT]
         filed = self._send(
-            {"type": "mcp", "message": scrub(description), "attributes": attributes}
+            {"type": "mcp", "message": description, "attributes": attributes}
         )
         sender = filed.get("email") if isinstance(filed, dict) else None
         text = (
@@ -176,4 +176,5 @@ def _text(arguments: dict[str, Any], name: str, limit: int) -> str:
     value = arguments.get(name)
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"{name} is required.")
-    return value.strip()[:limit]
+    # Scrub before cutting, or a cut could leave a fragment too short to match.
+    return scrub(value.strip())[:limit]
