@@ -18,6 +18,7 @@ the project's own ID.
 import base64
 import hashlib
 import json
+import socket
 import unittest
 from typing import Any
 from unittest import mock
@@ -581,11 +582,47 @@ class ToolsFlow(unittest.TestCase):
         )
         self.assertTrue(result["isError"])
         self.assertIn("private, loopback", self.text(result))
+
+        def upload(url: str) -> dict[str, Any]:
+            return self.call(
+                "appwrite_call_write_tool",
+                {
+                    "tool_name": "storage_create_file",
+                    "project_id": PROJECT,
+                    "arguments": {
+                        "bucket_id": "photos",
+                        "file_id": "unique()",
+                        "file": {"url": url},
+                    },
+                    "confirm_write": True,
+                    "reason": "Upload the team avatar",
+                },
+            )
+
+        # A host that does not exist is the model's mistake too; a resolver
+        # that failed for now is the server's.
+        def lookup(code: int) -> Any:
+            def fail(*_: Any, **__: Any) -> Any:
+                raise socket.gaierror(code, "lookup failed")
+
+            return mock.patch("socket.getaddrinfo", fail)
+
+        with lookup(socket.EAI_NONAME):
+            self.assertTrue(upload("https://avatars.example/a.png")["isError"])
+        internal = collector().count("mcp.tool.errors", error_category="internal")
+        with lookup(socket.EAI_AGAIN):
+            self.assertTrue(upload("https://avatars.example/a.png")["isError"])
         self.assertEqual(
             collector().wait(
-                "mcp.tool.errors", invalid + 4, error_category="input_validation"
+                "mcp.tool.errors", invalid + 5, error_category="input_validation"
             ),
-            invalid + 4,
+            invalid + 5,
+        )
+        self.assertEqual(
+            collector().wait(
+                "mcp.tool.errors", internal + 1, error_category="internal"
+            ),
+            internal + 1,
         )
         self.assertEqual(
             collector().count(
