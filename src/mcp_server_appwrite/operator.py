@@ -48,6 +48,7 @@ from .error_classification import (
     WrongCallTool,
     classify_tool_error,
 )
+from .feedback import Feedback
 from .headers import REASON_LENGTH, reason_error
 from .tool_manager import ToolManager
 from .zero import Zero
@@ -168,6 +169,7 @@ class Operator:
         search_limit: int = SEARCH_LIMIT,
         notice: str | None = None,
         zero: Zero | None = None,
+        feedback: Feedback | None = None,
     ):
         self._tools_manager = tools_manager
         self._execute_tool = execute_tool
@@ -179,6 +181,7 @@ class Operator:
         self._search_limit = search_limit
         self._notice = notice
         self._zero = zero
+        self._feedback = feedback
         self._result_store = ResultStore()
         self._catalog = self._build_catalog()
         self._cached_catalog_json = self._catalog_json()
@@ -412,6 +415,9 @@ class Operator:
 
         if self._docs_search is not None:
             tools.append(PublicTool(self._docs_search.get_tool(), self._search_docs))
+
+        if self._feedback is not None:
+            tools.append(PublicTool(self._feedback.get_tool(), self._feedback.submit))
 
         if self._zero is not None:
             zero = self._zero
