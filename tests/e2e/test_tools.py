@@ -564,11 +564,28 @@ class ToolsFlow(unittest.TestCase):
             with self.subTest(arguments=arguments):
                 result = self.call("appwrite_call_tool", arguments)
                 self.assertTrue(result["isError"])
+        # So is a file URL the server refuses to fetch.
+        result = self.call(
+            "appwrite_call_write_tool",
+            {
+                "tool_name": "storage_create_file",
+                "project_id": PROJECT,
+                "arguments": {
+                    "bucket_id": "photos",
+                    "file_id": "unique()",
+                    "file": {"url": "http://127.0.0.1/avatar.png"},
+                },
+                "confirm_write": True,
+                "reason": "Upload the team avatar",
+            },
+        )
+        self.assertTrue(result["isError"])
+        self.assertIn("private, loopback", self.text(result))
         self.assertEqual(
             collector().wait(
-                "mcp.tool.errors", invalid + 3, error_category="input_validation"
+                "mcp.tool.errors", invalid + 4, error_category="input_validation"
             ),
-            invalid + 3,
+            invalid + 4,
         )
         self.assertEqual(
             collector().count(

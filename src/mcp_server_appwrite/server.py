@@ -591,29 +591,29 @@ def _pin_fetch_target(url: str) -> _PinnedFetchTarget:
     """
     parts = urlsplit(url)
     if parts.scheme not in ("http", "https"):
-        raise ValueError(
+        raise InvalidToolInput(
             f"Unsupported URL scheme '{parts.scheme}' — only http and https are allowed."
         )
     host = parts.hostname
     if not host:
-        raise ValueError("URL is missing a host.")
+        raise InvalidToolInput("URL is missing a host.")
 
     try:
         port = parts.port or (443 if parts.scheme == "https" else 80)
     except ValueError as exc:
-        raise ValueError("URL has an invalid port.") from exc
+        raise InvalidToolInput("URL has an invalid port.") from exc
 
     try:
         infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except socket.gaierror as exc:
-        raise ValueError(f"Could not resolve host '{host}'.") from exc
+        raise InvalidToolInput(f"Could not resolve host '{host}'.") from exc
     if not infos:
-        raise ValueError(f"Could not resolve host '{host}'.")
+        raise InvalidToolInput(f"Could not resolve host '{host}'.")
 
     addrs = [str(info[4][0]) for info in infos]
     for addr in addrs:
         if not egress.permitted(ipaddress.ip_address(addr)):
-            raise ValueError(
+            raise InvalidToolInput(
                 "Refusing to fetch a URL that resolves to a private, loopback, or "
                 "link-local address."
             )
@@ -726,7 +726,7 @@ def _fetch_input_file(url: str, param_name: str) -> InputFile:
                     declared = resp.headers.get("content-length")
                     if declared is not None and declared.isdigit():
                         if int(declared) > MAX_FETCH_BYTES:
-                            raise ValueError(
+                            raise InvalidToolInput(
                                 f"File at URL for '{param_name}' is too large "
                                 f"({declared} bytes); max is {MAX_FETCH_BYTES} bytes."
                             )
@@ -736,7 +736,7 @@ def _fetch_input_file(url: str, param_name: str) -> InputFile:
                     for chunk in resp.iter_bytes():
                         total += len(chunk)
                         if total > MAX_FETCH_BYTES:
-                            raise ValueError(
+                            raise InvalidToolInput(
                                 f"File at URL for '{param_name}' exceeds the max of "
                                 f"{MAX_FETCH_BYTES} bytes."
                             )
@@ -1158,7 +1158,7 @@ def execute_registered_tool(
         # for another environment must not land there instead.
         configured = environment(client)
         acting_in = f"environment {configured}" if configured else "the project itself"
-        raise ValueError(
+        raise InvalidToolInput(
             f"This server acts in {acting_in}, as configured by "
             "APPWRITE_ENVIRONMENT_ID. To act in environment "
             f"{environment_id}, start a server with "
