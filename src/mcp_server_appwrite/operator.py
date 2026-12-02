@@ -43,6 +43,7 @@ from .constants import (
 from .docs_search import DocsSearch
 from .error_classification import (
     ErrorCategory,
+    InvalidToolInput,
     WriteConfirmationRequired,
     WriteReasonRequired,
     WrongCallTool,
@@ -458,9 +459,23 @@ class Operator:
                 time.monotonic() - start,
                 error_type=error_type,
                 error_category=error_category,
+                catalog_tool=self._catalog_tool_label(name, arguments),
                 input_chars=len(json.dumps(arguments)) if arguments else 0,
                 output_chars=output_chars,
             )
+
+    def _catalog_tool_label(
+        self, name: str, arguments: dict[str, Any] | None
+    ) -> str | None:
+        """The hidden tool a call tool ran, as a metric label: a catalog name,
+        or ``unknown`` so a caller cannot mint label values."""
+        if name not in (CALL_TOOL_NAME, WRITE_TOOL_NAME):
+            return None
+        arguments = arguments or {}
+        tool_name = arguments.get("tool_name", arguments.get("toolName"))
+        if isinstance(tool_name, str) and tool_name in self._catalog_map:
+            return tool_name
+        return "unknown"
 
     def _dispatch_public_tool(
         self, name: str, arguments: dict[str, Any] | None
@@ -473,7 +488,7 @@ class Operator:
             )
         public = self._public_tools.get(name) or self._view_tools.get(name)
         if public is None:
-            raise ValueError(f"Unknown public Appwrite tool {name}")
+            raise InvalidToolInput(f"Unknown public Appwrite tool {name}")
         return public.handler(arguments or {})
 
     def _get_context(self, arguments: dict[str, Any]) -> list[ToolContent]:
@@ -600,7 +615,7 @@ class Operator:
     def _search_tools(self, arguments: dict[str, Any]) -> list[ToolContent]:
         query = str(arguments.get("query", "")).strip()
         if len(query) < 3:
-            raise ValueError("query must be at least 3 characters long.")
+            raise InvalidToolInput("query must be at least 3 characters long.")
 
         include_mutating = _resolve_include_mutating(
             arguments.get("include_mutating", arguments.get("includeMutating")),
@@ -620,6 +635,7 @@ class Operator:
 
         lines: list[str] = []
         if not matches:
+            telemetry.record_search_empty()
             lines.append("No Appwrite tools matched. Try broader terms.")
         else:
             for index, match in enumerate(matches, start=1):
@@ -688,7 +704,7 @@ class Operator:
         """Validate and run a hidden tool, returning its whole result."""
         tool_name = raw_arguments.get("tool_name", raw_arguments.get("toolName"))
         if not isinstance(tool_name, str) or not tool_name:
-            raise ValueError("tool_name is required.")
+            raise InvalidToolInput("tool_name is required.")
 
         entry = self._catalog_map.get(tool_name)
         if not entry:
@@ -703,7 +719,7 @@ class Operator:
                 if suggestions
                 else f" Use {SEARCH_TOOL_NAME} to find the right tool."
             )
-            raise ValueError(f"Tool {tool_name} was not found.{hint}")
+            raise InvalidToolInput(f"Tool {tool_name} was not found.{hint}")
 
         # Each public call tool runs one side of the read/mutate line, so its
         # annotations describe every call it accepts.
@@ -731,18 +747,18 @@ class Operator:
             "environment_id", raw_arguments.get("environmentId")
         )
         if self._require_target_context and environment_id and not project_id:
-            raise ValueError(
+            raise InvalidToolInput(
                 "environment_id requires project_id: pass the ID of the project the "
                 "environment belongs to as project_id."
             )
         if self._require_target_context:
             if entry.context_scope == "project" and not project_id:
-                raise ValueError(
+                raise InvalidToolInput(
                     f"Tool {tool_name} requires project_id. Use {CONTEXT_TOOL_NAME} "
                     "to select a project, then retry with that project ID."
                 )
             if entry.context_scope == "organization" and not organization_id:
-                raise ValueError(
+                raise InvalidToolInput(
                     f"Tool {tool_name} requires organization_id. Use {CONTEXT_TOOL_NAME} "
                     "to select an organization, then retry with that organization ID."
                 )
@@ -1286,7 +1302,7 @@ def _normalize_string_list(value: Any) -> list[str] | None:
         return [value]
     if isinstance(value, list):
         return [str(item) for item in value]
-    raise ValueError("Expected a string or list of strings.")
+    raise InvalidToolInput("Expected a string or list of strings.")
 
 
 def _normalize_object(value: Any) -> dict[str, Any] | None:
@@ -1294,7 +1310,7 @@ def _normalize_object(value: Any) -> dict[str, Any] | None:
         return None
     if isinstance(value, dict):
         return value
-    raise ValueError("Expected an object.")
+    raise InvalidToolInput("Expected an object.")
 
 
 def _normalize_limit(value: Any, default: int) -> int:
@@ -1302,7 +1318,7 @@ def _normalize_limit(value: Any, default: int) -> int:
         return default
     limit = int(value)
     if limit < 1:
-        raise ValueError("limit must be at least 1.")
+        raise InvalidToolInput("limit must be at least 1.")
     return min(limit, 20)
 
 
@@ -1316,11 +1332,11 @@ def _normalize_arguments(raw_arguments: dict[str, Any]) -> dict[str, Any]:
         try:
             parsed = json.loads(arguments_value)
         except json.JSONDecodeError as exc:
-            raise ValueError(
+            raise InvalidToolInput(
                 "arguments must be valid JSON when passed as a string."
             ) from exc
         if not isinstance(parsed, dict):
-            raise ValueError("arguments JSON must decode to an object.")
+            raise InvalidToolInput("arguments JSON must decode to an object.")
         merged_arguments.update(parsed)
 
     for key, value in raw_arguments.items():
