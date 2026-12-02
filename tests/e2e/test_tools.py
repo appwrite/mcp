@@ -380,6 +380,18 @@ class ToolsFlow(unittest.TestCase):
             cloud.conversations[filed + 1]["attributes"]["tool"], "ask [redacted]"
         )
         filed += 1
+        # A key straddling the length limit is scrubbed whole, not cut first
+        # into a fragment too short to recognise.
+        padding = "x" * 110
+        self.call(
+            "appwrite_send_feedback",
+            {**report, "tool_name": f"{padding} standard_{'a' * 32}"},
+        )
+        self.assertEqual(
+            cloud.conversations[filed + 1]["attributes"]["tool"],
+            f"{padding} [redacted]",
+        )
+        filed += 1
 
         # A report too thin to act on is refused before anything is filed.
         for thin in ({**report, "description": "test"}, {**report, "kind": "rant"}):
