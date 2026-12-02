@@ -579,6 +579,14 @@ def _ascii_hostname(host: str) -> str:
         return host
 
 
+_MISSING_HOST_ERRORS = frozenset(
+    code
+    for code in (socket.EAI_NONAME, getattr(socket, "EAI_NODATA", None))
+    if code is not None
+)
+"""``getaddrinfo`` errors that mean the host does not exist."""
+
+
 def _pin_fetch_target(url: str) -> _PinnedFetchTarget:
     """Resolve once, refuse non-public IPs, and pin TCP to a validated address.
 
@@ -606,9 +614,14 @@ def _pin_fetch_target(url: str) -> _PinnedFetchTarget:
     try:
         infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except socket.gaierror as exc:
-        raise InvalidToolInput(f"Could not resolve host '{host}'.") from exc
+        # A host that does not exist is the model's mistake; a lookup that
+        # failed for now (EAI_AGAIN, a resolver outage) is ours.
+        missing = exc.errno in _MISSING_HOST_ERRORS
+        raise (InvalidToolInput if missing else ValueError)(
+            f"Could not resolve host '{host}'."
+        ) from exc
     if not infos:
-        raise InvalidToolInput(f"Could not resolve host '{host}'.")
+        raise ValueError(f"Could not resolve host '{host}'.")
 
     addrs = [str(info[4][0]) for info in infos]
     for addr in addrs:
