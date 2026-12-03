@@ -871,6 +871,43 @@ class AppsFlow(unittest.TestCase):
         ]
         self.assertEqual(month["totals"]["requests"], 1_149)
 
+        # The same points read by the model come back as a Prometheus matrix too,
+        # which Claude Code charts under the result, in time order.
+        read = self.call(
+            "appwrite_call_tool",
+            {
+                "tool_name": "usage_list_events",
+                "project_id": PROJECT,
+                "arguments": {"metrics": ["network.requests", "executions"]},
+            },
+        )
+        self.assertFalse(read.get("isError"), read)
+        self.assertIn('"metric": "network.requests"', read["content"][0]["text"])
+        series = read["structuredContent"]
+        self.assertEqual(series["resultType"], "matrix")
+        requests, executions = series["result"]
+        self.assertEqual(requests["metric"], {"__name__": "network.requests"})
+        self.assertEqual([v for _, v in requests["values"]], ["999", "30", "120"])
+        times = [t for t, _ in requests["values"]]
+        self.assertEqual(times, sorted(times))
+        self.assertEqual(executions["values"][0][1], "4")
+        # A get_usage read charts each of its point lists.
+        users = self.call(
+            "appwrite_call_tool",
+            {"tool_name": "users_get_usage", "project_id": PROJECT},
+        )
+        self.assertFalse(users.get("isError"), users)
+        self.assertIn('"usersTotal"', users["content"][0]["text"])
+        (counted,) = users["structuredContent"]["result"]
+        self.assertEqual(counted["metric"], {"__name__": "users"})
+        self.assertEqual([v for _, v in counted["values"]], ["40", "42"])
+        # Reads without a time series carry no structured content.
+        plain = self.call(
+            "appwrite_call_tool", {"tool_name": "webhooks_list", "project_id": PROJECT}
+        )
+        self.assertFalse(plain.get("isError"), plain)
+        self.assertNotIn("structuredContent", plain)
+
         # A range past the plan's history is Appwrite's own refusal.
         cloud.fail("GET", r"/v1/usage/events", 402, "limit_history_exceeded")
         refused = self.call("appwrite_show", {**show, "range": "30d"})

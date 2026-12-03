@@ -1539,6 +1539,23 @@ class Cloud:
                     for metric in metrics
                 ],
             }
+        if path == "/v1/users/usage" and method == "GET":
+            need("users.read")
+
+            def points(metric: str) -> list[dict[str, Any]]:
+                return [
+                    {"value": value, "date": time}
+                    for time, value in sorted(project.usage.get(metric, {}).items())
+                ]
+
+            users, sessions = points("users"), points("sessions")
+            return 200, {
+                "range": (query.get("range") or ["30d"])[0],
+                "usersTotal": users[-1]["value"] if users else 0,
+                "sessionsTotal": sum(each["value"] for each in sessions),
+                "users": users,
+                "sessions": sessions,
+            }
         if match := re.fullmatch(r"/v1/functions/([^/]+)", path):
             need("functions.read")
             if match.group(1) not in project.functions:

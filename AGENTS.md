@@ -36,6 +36,7 @@ Source lives in `src/mcp_server_appwrite/`:
 | `context.py` | `appwrite_get_context` — workspace summary (project, services, account/org for OAuth, a focused project's environments). |
 | `headers.py` | Per-call request headers: `X-Appwrite-Environment` (a project environment, next to the project's ID) and `X-Appwrite-Reason` (why a write is made, validated and percent-encoded as Appwrite expects). |
 | `confirmation.py` | Asks the user, through MCP elicitation, to approve deletes and paid writes (`PAID_TOOLS`) on 2026-07-28 clients that declare form elicitation: an `InputRequiredResult` first, the write on the accepted retry. Other clients keep `confirm_write` alone. |
+| `charts.py` | Turns the usage time series a read returns (`usage_list_events`/`usage_list_gauges`, `*_get_usage`) into a Prometheus matrix in `structuredContent`, which Claude Code charts under the result. The text stays as Appwrite sent it. |
 | `redaction.py` | Redacts the response fields Appwrite's spec marks `format: password` (carried on Console SDK model fields) from tool results, leaving a fingerprint, unless a call sets `reveal_secrets`. |
 | `feedback.py` | `appwrite_send_feedback` (HTTP only): an agent reports a problem with this server (kind, impact, task, description, tool), scrubbed of credentials and emails, filed as an `mcp` conversation on Appwrite's `POST /v1/growth/conversations` with the caller's token. |
 | `docs_search.py` | In-process semantic docs search (`appwrite_search_docs`) over a prebuilt index. |

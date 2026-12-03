@@ -7,14 +7,14 @@ import time
 from collections import OrderedDict
 from dataclasses import dataclass
 from difflib import get_close_matches
-from typing import Any, Callable
+from typing import Any, Callable, cast
 from urllib.parse import urlparse
 from uuid import uuid4
 
 import mcp.types as types
 from mcp.server.lowlevel.helper_types import ReadResourceContents
 
-from . import telemetry
+from . import charts, telemetry
 from .apps import resource as view_resource
 from .apps.views import Views
 from .constants import (
@@ -676,22 +676,28 @@ class Operator:
 
         return [types.TextContent(type="text", text="\n".join(lines))]
 
-    def _call_read_tool(self, raw_arguments: dict[str, Any]) -> list[ToolContent]:
+    def _call_read_tool(self, raw_arguments: dict[str, Any]) -> ToolOutput:
         return self._call_hidden_tool(raw_arguments, write=False)
 
-    def _call_write_tool(self, raw_arguments: dict[str, Any]) -> list[ToolContent]:
+    def _call_write_tool(self, raw_arguments: dict[str, Any]) -> ToolOutput:
         return self._call_hidden_tool(raw_arguments, write=True)
 
     def _call_hidden_tool(
         self, raw_arguments: dict[str, Any], *, write: bool
-    ) -> list[ToolContent]:
+    ) -> ToolOutput:
         tool_name = raw_arguments.get("tool_name", raw_arguments.get("toolName"))
         content = self._run_hidden_tool(raw_arguments, write)
+        # Read before a long result is cut to a preview, so the chart has every point.
+        series = None if write else charts.matrix(content)
         content = self._preview_or_store_result(str(tool_name), content)
         warning = self._zero.warning() if self._zero is not None else None
         if warning:
             content = [*content, types.TextContent(type="text", text=warning)]
-        return content
+        if series is None:
+            return content
+        return types.CallToolResult(
+            content=cast(list[types.ContentBlock], content), structured_content=series
+        )
 
     def _run_view_tool(
         self, raw_arguments: dict[str, Any], write: bool
