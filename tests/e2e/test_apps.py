@@ -891,6 +891,16 @@ class AppsFlow(unittest.TestCase):
         times = [t for t, _ in requests["values"]]
         self.assertEqual(times, sorted(times))
         self.assertEqual(executions["values"][0][1], "4")
+        # A get_usage read charts each of its point lists.
+        users = self.call(
+            "appwrite_call_tool",
+            {"tool_name": "users_get_usage", "project_id": PROJECT},
+        )
+        self.assertFalse(users.get("isError"), users)
+        self.assertIn('"usersTotal"', users["content"][0]["text"])
+        (counted,) = users["structuredContent"]["result"]
+        self.assertEqual(counted["metric"], {"__name__": "users"})
+        self.assertEqual([v for _, v in counted["values"]], ["40", "42"])
         # Reads without a time series carry no structured content.
         plain = self.call(
             "appwrite_call_tool", {"tool_name": "webhooks_list", "project_id": PROJECT}
