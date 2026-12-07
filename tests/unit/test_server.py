@@ -1239,6 +1239,12 @@ class ServerHelperTests(unittest.TestCase):
         ]
         self.assertIn("bun-1.4", build_runtime["enum"])
 
+        # Console SDK 0.21 redeems tokens by their own ID instead of the account's
+        for tool_name in ("account_create_session", "account_update_recovery_otp"):
+            schema = tools[tool_name]["definition"].input_schema
+            self.assertIn("token_id", schema["required"])
+            self.assertNotIn("user_id", schema["properties"])
+
     def test_console_sdk_accepts_null_billing_fields(self):
         # Cloud returns null for these fields; earlier SDKs rejected the
         # responses (Sentry MCP-1G/1S/1F/1P/1N/1W).

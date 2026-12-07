@@ -39,16 +39,16 @@ wheels = [
 
 [[package]]
 name = "appwrite-console"
-version = "0.20.0"
+version = "0.21.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "pydantic" },
     { name = "requests" },
     { name = "urllib3" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/84/1e/abad68cde42d5794942520cfda8977f6e159aee51359447d9c827a496cb7/appwrite_console-0.20.0.tar.gz", hash = "sha256:d34a962b25b12bbc1ea72c6eda4152e9ff0b981e424150040662b999b270747a", size = 401030, upload-time = "2026-12-01T13:22:58.953Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/bb/60/503f339ed65380a4b7d1e7986965f15c370e64af28b7396625bac93afd55/appwrite_console-0.21.0.tar.gz", hash = "sha256:201a9f5ede25db09be8955aaef85013e1c8ae9cad9983607386ef70d148ed6b9", size = 401328, upload-time = "2026-12-07T10:05:27.356Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/34/89/2ca51d9497f888821998d94de9e65848aa2fb220a1992d09e0fb6de0cf17/appwrite_console-0.20.0-py3-none-any.whl", hash = "sha256:711bf32c8d3ea9b8fe0c65cbabc7ab58a7f81239f448af5ba60f8f9f3c39eab7", size = 722787, upload-time = "2026-12-01T13:22:57.546Z" },
+    { url = "https://files.pythonhosted.org/packages/0e/bf/5e3a2980e38123e672b68c31da42cee9925afe173e84dfd009fd4f69ce2d/appwrite_console-0.21.0-py3-none-any.whl", hash = "sha256:9ab02a7221e4300f7a97a81eba3c36d0d7ac3679c263f8d4a105ea2ee37712fe", size = 723075, upload-time = "2026-12-07T10:05:25.804Z" },
 ]
 
 [[package]]
@@ -752,7 +752,7 @@ e2e = [
 [package.metadata]
 requires-dist = [
     { name = "anyio", specifier = ">=4.0.0" },
-    { name = "appwrite-console", specifier = ">=0.20.0,<0.21" },
+    { name = "appwrite-console", specifier = ">=0.21.0,<0.22" },
     { name = "argon2-cffi", marker = "extra == 'integration'", specifier = ">=23.1.0" },
     { name = "bcrypt", marker = "extra == 'integration'", specifier = ">=4.1.2" },
     { name = "cryptography", specifier = ">=44.0.0" },
