@@ -69,6 +69,7 @@ class InvalidToolInput(ValueError):
 
 
 UNAUTHORIZED_SCOPE_TYPE = "general_unauthorized_scope"
+PROJECT_PAUSED_TYPE = "project_paused"
 
 
 class TargetContextRequired(InvalidToolInput):
