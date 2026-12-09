@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
+import os
+import secrets
 import struct
 import tempfile
 import time
@@ -9,9 +13,13 @@ import zlib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
+import httpx
+
 from mcp_server_appwrite.catalog_policy import API_KEY_PROFILE
+from mcp_server_appwrite.constants import DEFAULT_ENDPOINT
 from mcp_server_appwrite.docs_search import DocsSearch
 from mcp_server_appwrite.operator import Operator
 from mcp_server_appwrite.server import (
@@ -31,6 +39,72 @@ def has_live_appwrite_config() -> bool:
 
 def should_run_live_integration() -> bool:
     return has_live_appwrite_config()
+
+
+OAUTH_REDIRECT_URI = "http://127.0.0.1/callback"
+
+
+def console_access_token() -> str | None:
+    """A console OAuth access token: ``APPWRITE_OAUTH_ACCESS_TOKEN`` as given, or
+    one issued to the test account (``APPWRITE_OAUTH_EMAIL``,
+    ``APPWRITE_OAUTH_PASSWORD``) for the public client ``APPWRITE_OAUTH_CLIENT_ID``.
+
+    The account signs in and approves its own grant over the API, the way the
+    hosted server's users do in a browser, so the token resolves scopes as theirs
+    does."""
+    token = os.getenv("APPWRITE_OAUTH_ACCESS_TOKEN")
+    email = os.getenv("APPWRITE_OAUTH_EMAIL")
+    password = os.getenv("APPWRITE_OAUTH_PASSWORD")
+    client_id = os.getenv("APPWRITE_OAUTH_CLIENT_ID")
+    if token or not (email and password and client_id):
+        return token or None
+
+    endpoint = os.getenv("APPWRITE_OAUTH_ENDPOINT", DEFAULT_ENDPOINT).rstrip("/")
+    verifier = secrets.token_urlsafe(48)
+    challenge = (
+        base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest())
+        .rstrip(b"=")
+        .decode()
+    )
+    headers = {"X-Appwrite-Project": "console", "Accept": "application/json"}
+    with httpx.Client(base_url=endpoint, headers=headers, timeout=30) as client:
+        client.post(
+            "/account/sessions/email", json={"email": email, "password": password}
+        ).raise_for_status()
+        metadata = client.get("/oauth2/console/.well-known/openid-configuration")
+        metadata.raise_for_status()
+        authorized = client.get(
+            "/oauth2/console/authorize",
+            params={
+                "client_id": client_id,
+                "redirect_uri": OAUTH_REDIRECT_URI,
+                "response_type": "code",
+                "scope": " ".join(metadata.json()["scopes_supported"]),
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+            },
+        )
+        authorized.raise_for_status()
+        redirect = authorized.json()["redirectUrl"]
+        if not redirect:
+            approved = client.post(
+                "/oauth2/console/approve",
+                json={"grant_id": authorized.json()["grantId"]},
+            )
+            approved.raise_for_status()
+            redirect = approved.json()["redirectUrl"]
+        issued = client.post(
+            "/oauth2/console/token",
+            data={
+                "grant_type": "authorization_code",
+                "client_id": client_id,
+                "code": parse_qs(urlsplit(redirect).query)["code"][0],
+                "code_verifier": verifier,
+                "redirect_uri": OAUTH_REDIRECT_URI,
+            },
+        )
+        issued.raise_for_status()
+        return issued.json()["access_token"]
 
 
 requires_live_integration = unittest.skipUnless(

@@ -85,6 +85,11 @@ Integration tests create and delete **real** Appwrite resources. They
 authenticate via `APPWRITE_PROJECT_ID`, `APPWRITE_API_KEY`, `APPWRITE_ENDPOINT`
 (shell or `.env`) and are skipped when no credentials are present.
 
+The console OAuth tests sign a test account in (`APPWRITE_OAUTH_EMAIL`,
+`APPWRITE_OAUTH_PASSWORD`, `APPWRITE_OAUTH_CLIENT_ID`) and need its
+`APPWRITE_OAUTH_ORGANIZATION_ID` and `APPWRITE_OAUTH_PROJECT_ID`. CI sets
+`APPWRITE_OAUTH_REQUIRED=1`, so there they fail rather than skip.
+
 ## Debugging
 
 Run the MCP Inspector against a server:

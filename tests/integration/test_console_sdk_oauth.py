@@ -1,7 +1,7 @@
 """Read-only live coverage for every service added by appwrite-console.
 
 These tests use a console OAuth token and are skipped unless the explicit OAuth
-environment is present. Embeddings are billable and require a separate opt-in.
+environment is present; with APPWRITE_OAUTH_REQUIRED=1, as in CI, they fail instead. Embeddings are billable and require a separate opt-in.
 """
 
 from __future__ import annotations
@@ -9,8 +9,12 @@ from __future__ import annotations
 import os
 import unittest
 
+from support import console_access_token
+
 from mcp_server_appwrite.catalog_policy import OAUTH_PROFILE
 from mcp_server_appwrite.constants import DEFAULT_ENDPOINT
+from mcp_server_appwrite.error_classification import UNAUTHORIZED_SCOPE_TYPE
+from mcp_server_appwrite.operator import _parse_tool_name
 from mcp_server_appwrite.server import (
     _lookup_project_region,
     build_client_for_request,
@@ -20,13 +24,14 @@ from mcp_server_appwrite.server import (
     resolve_region_endpoint,
 )
 
-TOKEN = os.getenv("APPWRITE_OAUTH_ACCESS_TOKEN")
+TOKEN = console_access_token()
 ORGANIZATION_ID = os.getenv("APPWRITE_OAUTH_ORGANIZATION_ID")
 PROJECT_ID = os.getenv("APPWRITE_OAUTH_PROJECT_ID")
 
 
 @unittest.skipUnless(
-    TOKEN and ORGANIZATION_ID and PROJECT_ID,
+    os.getenv("APPWRITE_OAUTH_REQUIRED") == "1"
+    or (TOKEN and ORGANIZATION_ID and PROJECT_ID),
     "Console OAuth token, organization ID, and project ID are required.",
 )
 class ConsoleSdkOAuthIntegrationTests(unittest.TestCase):
@@ -97,6 +102,42 @@ class ConsoleSdkOAuthIntegrationTests(unittest.TestCase):
         for tool_name, arguments, client in probes:
             with self.subTest(tool_name=tool_name):
                 self._call(tool_name, arguments, client)
+
+    def test_tools_offered_without_a_project_are_not_refused_for_scope(self):
+        """Appwrite is the judge of each tool's context: a read offered at the
+        console or organization level must not need a project's scopes."""
+        clients = {
+            "console": self.console_client,
+            "organization": self.organization_client,
+        }
+        probed = 0
+        refused = []
+        for tool in self.manager.get_all_tools():
+            entry = self.manager.get_tool(tool.name) or {}
+            client = clients.get(entry.get("context_scope"))
+            schema = tool.input_schema or {}
+            required = schema.get("required", [])
+            properties = schema.get("properties", {})
+            if (
+                client is None
+                or _parse_tool_name(tool.name)["classification"] != "read"
+                or any(properties[name].get("type") != "string" for name in required)
+            ):
+                continue
+            probed += 1
+            try:
+                execute_registered_tool(
+                    self.manager,
+                    tool.name,
+                    {name: "conformance" for name in required},
+                    client=client,
+                )
+            except Exception as exc:
+                if getattr(exc.__cause__, "type", None) == UNAUTHORIZED_SCOPE_TYPE:
+                    refused.append(tool.name)
+
+        self.assertGreater(probed, 0)
+        self.assertEqual(refused, [])
 
     @unittest.skipUnless(
         os.getenv("APPWRITE_TEST_BILLABLE_EMBEDDINGS") == "1",
