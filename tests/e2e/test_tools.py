@@ -431,6 +431,17 @@ class ToolsFlow(unittest.TestCase):
         self.assertTrue(result["isError"])
         self.assertIn("retry with project_id", self.text(result))
 
+        # A paused project says who can resume it, since no tool can.
+        cloud.fail("GET", "/v1/webhooks", 403, "project_paused")
+        result = self.call(
+            "appwrite_call_tool",
+            {"tool_name": "webhooks_list", "project_id": PROJECT},
+        )
+        self.assertTrue(result["isError"])
+        self.assertIn(
+            "ask the user to open it in the Appwrite Console", self.text(result)
+        )
+
         # A search that finds nothing is counted, without its query.
         empty = collector().count("mcp.tool.search.empty", client_id="other")
         result = self.call("appwrite_search_tools", {"query": "zzqx qqzx"})

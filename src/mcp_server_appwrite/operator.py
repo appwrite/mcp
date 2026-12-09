@@ -42,6 +42,7 @@ from .constants import (
 )
 from .docs_search import DocsSearch
 from .error_classification import (
+    PROJECT_PAUSED_TYPE,
     UNAUTHORIZED_SCOPE_TYPE,
     ErrorCategory,
     InvalidToolInput,
@@ -806,6 +807,14 @@ class Operator:
                     "Signing in again will not change this. If it acts on a "
                     f"project, retry with project_id; use {CONTEXT_TOOL_NAME} "
                     "to find one."
+                ) from exc
+            if getattr(exc.__cause__, "type", None) == PROJECT_PAUSED_TYPE:
+                # Appwrite resumes a project only for a browser running the
+                # Console, so no tool can, and searching for one wastes turns.
+                raise RuntimeError(
+                    f"{exc} No tool can resume a paused project: ask the user "
+                    "to open it in the Appwrite Console and resume it there, "
+                    "then retry."
                 ) from exc
             raise
 
