@@ -798,6 +798,7 @@ class Operator:
             if (
                 self._require_target_context
                 and not project_id
+                and not organization_id
                 and getattr(exc.__cause__, "type", None) == UNAUTHORIZED_SCOPE_TYPE
             ):
                 raise TargetContextRequired(
