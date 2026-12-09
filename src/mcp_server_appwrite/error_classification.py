@@ -68,6 +68,14 @@ class InvalidToolInput(ValueError):
     short to search. The model can fix it from the message; nothing failed."""
 
 
+UNAUTHORIZED_SCOPE_TYPE = "general_unauthorized_scope"
+
+
+class TargetContextRequired(InvalidToolInput):
+    """Appwrite refused a console-level call for a scope a console user never
+    holds, so the tool needs a project or organization the call left out."""
+
+
 class HostedBinaryResponseTooLarge(ValueError):
     """A binary Appwrite response exceeded the hosted MCP memory-safe limit."""
 

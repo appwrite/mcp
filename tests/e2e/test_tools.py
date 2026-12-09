@@ -414,9 +414,22 @@ class ToolsFlow(unittest.TestCase):
         result = self.call("appwrite_search_tools", {"query": "list webhooks"})
         self.assertIn(
             "tool=webhooks_list service=webhooks class=read "
-            "call_tool=appwrite_call_tool",
+            "call_tool=appwrite_call_tool context=project",
             self.text(result),
         )
+
+        # A project tool is refused before Appwrite sees a console-level call.
+        listed = cloud.calls("GET", "/v1/webhooks")
+        result = self.call("appwrite_call_tool", {"tool_name": "webhooks_list"})
+        self.assertTrue(result["isError"])
+        self.assertIn("requires project_id", self.text(result))
+        self.assertEqual(cloud.calls("GET", "/v1/webhooks"), listed)
+
+        # A scope Appwrite refuses at the console level names the way out.
+        cloud.fail("GET", "/v1/locale", 401, "general_unauthorized_scope")
+        result = self.call("appwrite_call_tool", {"tool_name": "locale_get"})
+        self.assertTrue(result["isError"])
+        self.assertIn("retry with project_id", self.text(result))
 
         # A search that finds nothing is counted, without its query.
         empty = collector().count("mcp.tool.search.empty", client_id="other")
