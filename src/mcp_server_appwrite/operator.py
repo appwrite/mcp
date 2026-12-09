@@ -42,8 +42,10 @@ from .constants import (
 )
 from .docs_search import DocsSearch
 from .error_classification import (
+    UNAUTHORIZED_SCOPE_TYPE,
     ErrorCategory,
     InvalidToolInput,
+    TargetContextRequired,
     WriteConfirmationRequired,
     WriteReasonRequired,
     WrongCallTool,
@@ -793,6 +795,18 @@ class Operator:
             explained = self._zero.explain(exc.__cause__) if self._zero else None
             if explained:
                 raise RuntimeError(explained) from exc
+            if (
+                self._require_target_context
+                and not project_id
+                and not organization_id
+                and getattr(exc.__cause__, "type", None) == UNAUTHORIZED_SCOPE_TYPE
+            ):
+                raise TargetContextRequired(
+                    f"Tool {tool_name} cannot run at the console level. {exc} "
+                    "Signing in again will not change this. If it acts on a "
+                    f"project, retry with project_id; use {CONTEXT_TOOL_NAME} "
+                    "to find one."
+                ) from exc
             raise
 
     def _preview_or_store_result(

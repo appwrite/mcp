@@ -152,10 +152,15 @@ API_KEY_EXCLUDED_METHODS: dict[str, frozenset[str]] = {
 
 # Target metadata is surfaced in search results and enforced by hosted OAuth
 # calls. API-key mode already has a fixed project on its configured client.
+# Every SDK service is listed in exactly one set: a console user token holds no
+# project scopes, so a project service left at console level always fails.
 PROJECT_CONTEXT_SERVICES: frozenset[str] = frozenset(
     {
+        "activities",
         "advisor",
         "alerts",
+        "analytics",
+        "backups",
         "databases",
         "documents_db",
         "embeddings",
@@ -167,19 +172,39 @@ PROJECT_CONTEXT_SERVICES: frozenset[str] = frozenset(
         "mysql",
         "postgresql",
         "project",
+        "proxy",
         "sites",
         "storage",
         "tables_db",
         "teams",
+        "tokens",
         "usage",
         "users",
         "vcs",
         "vectors_db",
         "videos",
         "waf",
+        "webhooks",
     }
 )
-ORGANIZATION_CONTEXT_SERVICES: frozenset[str] = frozenset({"domains"})
+ORGANIZATION_CONTEXT_SERVICES: frozenset[str] = frozenset({"domains", "organization"})
+CONSOLE_CONTEXT_SERVICES: frozenset[str] = frozenset(
+    {
+        "account",
+        "affiliates",
+        "apps",
+        "avatars",
+        "console",
+        "graphql",
+        "growth",
+        "locale",
+        "notifications",
+        "oauth2",
+        "organizations",
+        "presences",
+        "projects",
+    }
+)
 
 
 def method_allowed(
@@ -199,4 +224,10 @@ def context_scope(service_name: str) -> ContextScope:
         return "project"
     if service_name in ORGANIZATION_CONTEXT_SERVICES:
         return "organization"
-    return "console"
+    if service_name in CONSOLE_CONTEXT_SERVICES:
+        return "console"
+    raise ValueError(
+        f"Service {service_name} has no target context. Add it to "
+        "PROJECT_CONTEXT_SERVICES, ORGANIZATION_CONTEXT_SERVICES or "
+        "CONSOLE_CONTEXT_SERVICES in catalog_policy.py."
+    )
