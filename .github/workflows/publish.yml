@@ -53,7 +53,8 @@ jobs:
         env:
           TWINE_USERNAME: __token__
           TWINE_PASSWORD: ${{ secrets.PYPI_API_TOKEN }}
-        run: twine upload dist/*
+        # Without --verbose twine hides the reason PyPI gives for a rejected upload.
+        run: twine upload --verbose dist/*
 
   publish-mcp-registry:
     name: Publish to MCP Registry
