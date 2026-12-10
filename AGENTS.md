@@ -64,7 +64,7 @@ needs no credentials. The MCP dashboard lives in `appwrite-labs/monitoring` at
 The server boots in a compact workflow: the client sees up to 6 tools
 (`appwrite_get_context`, `appwrite_search_tools`, `appwrite_call_tool` for
 reads, `appwrite_call_write_tool` for everything else, optionally
-`appwrite_search_docs`, and on the hosted server `appwrite_send_feedback`), while the full OAuth Appwrite catalog (44
+`appwrite_search_docs`, and on the hosted server `appwrite_send_feedback`), while the full OAuth Appwrite catalog (46
 services) stays internal and is searched at runtime. API-key stdio uses a filtered
 30-service catalog. Mutating hidden tools run only through
 `appwrite_call_write_tool` and require `confirm_write=true` and a one-line

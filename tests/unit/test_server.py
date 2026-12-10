@@ -1165,8 +1165,13 @@ class ServerHelperTests(unittest.TestCase):
             {service.service_name for service in manager_a.services},
             set(SERVICE_CLASSES),
         )
-        self.assertEqual(len(manager_a.services), 44)
-        self.assertEqual(len(manager_a.get_all_tools()), 1120)
+        self.assertEqual(len(manager_a.services), 46)
+        self.assertEqual(len(manager_a.get_all_tools()), 1193)
+        # Appwrite accepts these only from a browser running the Console, so
+        # the SDK leaves them out and no tool is offered for them.
+        tool_names = {tool.name for tool in manager_a.get_all_tools()}
+        self.assertNotIn("projects_update_status", tool_names)
+        self.assertNotIn("projects_update_console_access", tool_names)
 
     def test_console_sdk_0_7_surface(self):
         manager = register_services(object(), profile=OAUTH_PROFILE)
@@ -1305,7 +1310,7 @@ class ServerHelperTests(unittest.TestCase):
         tool_names = {tool.name for tool in manager.get_all_tools()}
 
         self.assertEqual(len(manager.services), 30)
-        self.assertEqual(len(tool_names), 747)
+        self.assertEqual(len(tool_names), 795)
         for tool_name in (*CONSOLE_SDK_0_17_TOOLS, *CONSOLE_SDK_0_18_PROJECT_TOOLS):
             self.assertIn(tool_name, tool_names)
         for tool_name in (*CONSOLE_SDK_0_18_CONSOLE_TOOLS, *CONSOLE_SDK_0_19_TOOLS):
