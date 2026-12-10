@@ -107,12 +107,14 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       # Events created with GITHUB_TOKEN do not start other workflows, so dispatch
-      # publishing and production explicitly for the newly created release tag.
-      - name: Publish and deploy release
+      # production explicitly for the newly created release tag. The package is
+      # not published: each upload adds about 80 MB of index to PyPI, and a daily
+      # one filled the project's 10 GB limit. PyPI gets the current index with
+      # the next release a person cuts.
+      - name: Deploy release
         if: steps.commit.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.release.outputs.tag }}
         run: |
-          gh workflow run publish.yml --ref "$TAG" -f tag="$TAG"
           gh workflow run production.yml --ref "$TAG" -f tag="$TAG"
