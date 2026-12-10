@@ -23,6 +23,9 @@ jobs:
       - name: Check out code
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
+          # The version comes from Git: a manual run must build the tag it names,
+          # not whatever the default branch has moved on to.
+          ref: ${{ env.RELEASE_TAG }}
           fetch-depth: 0
 
       - name: Set up Python
@@ -53,7 +56,8 @@ jobs:
         env:
           TWINE_USERNAME: __token__
           TWINE_PASSWORD: ${{ secrets.PYPI_API_TOKEN }}
-        run: twine upload dist/*
+        # Without --verbose twine hides the reason PyPI gives for a rejected upload.
+        run: twine upload --verbose dist/*
 
   publish-mcp-registry:
     name: Publish to MCP Registry
@@ -66,6 +70,8 @@ jobs:
       - name: Check out code
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
+          # Same tag as the package, so the metadata describes that release.
+          ref: ${{ env.RELEASE_TAG }}
           fetch-depth: 0
 
       - name: Set up Python
