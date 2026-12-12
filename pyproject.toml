@@ -1,83 +1,19 @@
+# The existing uvx installation channel distributes a standalone executable.
+[build-system]
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
+
 [project]
 name = "mcp-server-appwrite"
 dynamic = ["version"]
-description = "Build and deploy application backends. Add authentication, PostgreSQL/MySQL databases, vector databases, storage, serverless functions, realtime, messaging, hosting, domains, CDN and firewall."
 readme = "README.md"
-requires-python = ">=3.12"
-dependencies = [
-    "anyio>=4.0.0",
-    "appwrite-console>=0.22.0,<0.23",
-    "docstring-parser>=0.16",
-    "mcp[cli]>=2.3,<3",
-    "python-dotenv>=1.0.1",
-    "starlette>=0.40.0",
-    "uvicorn[standard]>=0.30.0",
-    "httpx>=0.27.0",
-    "cryptography>=44.0.0",
-    "httpcore>=1.0",
-    "mcp-event-subscriptions>=0.1.0a2,<0.2",
-    "pyjwt[crypto]>=2.9.0",
-    "redis>=6.0,<9",
-    "requests>=2.34.2,<3",
-    "numpy>=2.0",
-    "openai>=1.40",
-    "opentelemetry-api>=1.28",
-    "opentelemetry-sdk>=1.28",
-    "opentelemetry-exporter-otlp-proto-http>=1.28",
-    "sentry-sdk[starlette]>=2.0",
-]
+description = "Appwrite MCP server"
+dependencies = []
 
-[project.optional-dependencies]
-integration = [
-    "argon2-cffi>=23.1.0",
-    "bcrypt>=4.1.2",
-    "passlib>=1.7.4",
-    "pycryptodome>=3.20.0",
-]
+[tool.maturin]
+bindings = "bin"
+strip = true
 
-[dependency-groups]
-dev = [
-    "black==26.10.1",
-    "ruff==0.15.18",
-    "pyright==1.1.411",
-]
-# tests/e2e: the hosted server driven over real HTTP; no credentials needed.
-e2e = [
-    "jsonschema>=4.26",
-    "standardwebhooks>=1.1.0",
-]
-
-
-[project.scripts]
-mcp-server-appwrite = "mcp_server_appwrite.__main__:main"
-
-[tool.hatch.build.targets.wheel]
-# Ship the prebuilt docs search index (non-.py package data) in the wheel.
-artifacts = ["src/mcp_server_appwrite/data/*", "src/mcp_server_appwrite/assets/*"]
-
-[tool.hatch.version]
-source = "vcs"
-
-[tool.black]
-target-version = ["py312"]
-
-[tool.ruff]
-target-version = "py312"
-line-length = 88
-
-[tool.ruff.lint]
-# E/W: pycodestyle, F: pyflakes (real bugs), I: import sorting.
-# Line length (E501) is owned by black, so it is disabled here.
-select = ["E", "F", "W", "I"]
-ignore = ["E501"]
-
-[tool.pyright]
-pythonVersion = "3.12"
-include = ["src"]
-venvPath = "."
-venv = ".venv"
-typeCheckingMode = "basic"
-
-[build-system]
-requires = ["hatchling==1.32.0", "hatch-vcs==0.5.0"]
-build-backend = "hatchling.build"
+[[tool.maturin.targets]]
+name = "mcp-server-appwrite"
+bindings = "bin"

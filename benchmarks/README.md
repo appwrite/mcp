@@ -1,8 +1,98 @@
-# Appwrite MCP performance study · 12 December 2026
+# Appwrite MCP performance
 
-[The integrated Rust runtime](../rust/README.md) is now available for opt-in testing. It uses rmcp for stdio and Rust catalog ranking for both transports.
+The standalone Rust candidate uses rmcp for both transports and the generated
+Console Rust SDK. Its baseline is the optimized server at commit
+`85b11af67544dbe2609ab739f7d341e6cdffcf94`, with the optional native module
+disabled. The earlier optimization study and Python reproduction instructions
+are preserved below. Run the historical commands in the pinned checkout.
 
-**Decision after staging and Rust trials** — retain Python with indexed search, bounded context reads and pooled SDK GETs. [Read the follow-up with Rust and staging measurements](rmcp/README.md). Live median read latency was 187 ms originally, 96 ms with the final Python changes and 97 ms in the Rust slice. The Rust slice delivered 2.26× the final Python throughput on the isolated HTTP subset.
+## Hosted HTTP and stdio on Linux
+
+Five alternating pairs on shared Linux x86-64, CPU affinity limited to four logical CPUs for client, fixtures and server together. Same optimized Python reference and standalone Rust candidate with region caching. Each value is the median across five runs. Signed OAuth requests, loopback Appwrite and embedding fixtures, metrics enabled for HTTP. The hosted mix was 40% tools/list, 14% resources/list, 33% storage reads, 11% tool search and 2% docs search.
+
+At **200 scheduled requests/s**, with 16 clients and 15 ms added per fixture call, both implementations sustained about 199 requests/s. Each trial scheduled 800 requests. Latency includes waiting from the scheduled arrival.
+
+| Metric | Python | Rust | Reduction |
+|---|---:|---:|---:|
+| p50 (ms) | 2.321 | 0.924 | 60.2% |
+| p90 (ms) | 18.901 | 16.378 | 13.3% |
+| p95 (ms) | 19.602 | 16.877 | 13.9% |
+| p99 (ms) | 23.871 | 21.061 | 11.8% |
+| Process CPU (ms/request) | 1.988 | 0.450 | 77.4% |
+| Sampled peak RSS (MiB) | 228.05 | 157.11 | 31.1% |
+| End RSS (MiB) | 228.05 | 157.07 | 31.1% |
+| Launch to health (ms) | 1935 | 317 | 83.6% |
+
+An earlier Rust build repeated the region lookup and had **32.09 ms p95** in the paced test. Restoring five-minute region caching reduced this to **16.88 ms**. Repeated reads of one project favor a warm cache. Verify the hit rate and latency for distinct projects during canary.
+
+Closed-loop tests used 1,200 operations per concurrency level with no added delay. They measure short-run capacity and can understate queueing at overload.
+
+| Transport / workers | Python ops/s | Rust ops/s | p95 ms (Python → Rust) | CPU ms/op (Python → Rust) | Peak MiB (Python → Rust) |
+|---|---:|---:|---:|---:|---:|
+| HTTP / 1 | 420 | 1148 | 3.29 → 1.16 | 1.792 → 0.383 | 227 → 157 |
+| HTTP / 4 | 510 | 2635 | 15.03 → 3.43 | 2.092 → 0.333 | 228 → 157 |
+| HTTP / 16 | 576 | 3695 | 50.36 → 8.79 | 1.842 → 0.292 | 231 → 158 |
+| HTTP / 32 | 594 | 4225 | 82.03 → 14.22 | 1.792 → 0.275 | 235 → 161 |
+| stdio / 1 | 437 | 1196 | 4.76 → 2.03 | 2.233 → 0.675 | 200 → 169 |
+
+The rerun recorded zero harness errors across 68,000 operations. These figures describe a development build with incomplete feature parity. Repeat on the final commit. Production savings depend on downstream latency, project mix, pod limits and autoscaling.
+
+A [two-minute follow-up](results/standalone-sustained.jsonl) used the build
+with event support compiled in and the feature off. At 500 scheduled requests/s
+with 32 workers and 15 ms per downstream call, it completed 60,000 operations
+with no errors. p50/p90/p95/p99 measured 0.37/16.05/16.39/20.68 ms. CPU averaged
+0.411 ms/request. Warm, peak and ending RSS were 157.25/158.69/122.04 MiB.
+One short run cannot establish long-term memory stability.
+
+### Uncertainty
+
+The [Linux trial records](results/standalone-linux.jsonl) cover five paired
+trials per setting. The [first run](results/standalone-linux-pre-cache.jsonl)
+records the region lookup regression. For the paced case the mean within-pair
+p95 reduction was 2.719 ms, sample SD 0.269 ms, approximate 95% confidence
+interval 2.385–3.053 ms. CPU fell by 1.547 ms/request (1.522–1.573), and peak
+sampled RSS fell by 70.97 MiB (70.70–71.25). These intervals assume independent
+paired differences with approximately normal errors. Five pairs on one shared
+machine cannot quantify variation across hosts or production traffic.
+
+### Reproduce hosted HTTP
+
+The test host ran Ubuntu 24.04.5 x86-64, Xeon 6975P, Rust 1.100.0,
+Node 22.23.5 and CPython 3.12.3. Run in a clean checkout on Linux, with
+logical CPUs 2–5 available. The process under test receives a fixture-only
+environment. The client starts a fresh local issuer and ephemeral HTTP
+listeners. The reference checkout is needed only for comparisons.
+
+```sh
+cargo build --locked --release
+ref="$(mktemp -d)"
+git archive 85b11af67544dbe2609ab739f7d341e6cdffcf94 | tar -xf - -C "$ref"
+(cd "$ref" && uv sync --frozen --python 3.12.3)
+taskset -c 2-5 benchmarks/paired.sh "$ref/.venv/bin/mcp-server-appwrite" > paired.jsonl
+node benchmarks/report.mjs paired.jsonl
+node benchmarks/report.mjs benchmarks/results/standalone-linux.jsonl
+node benchmarks/replay.mjs
+TEST_EVENTS=1 node tests/hosted.mjs
+BUILD=rust TRIAL=1 BENCH_COUNT=60000 RATE=500 WORKERS=32 FIXTURE_MS=15 \
+  taskset -c 2-5 node tests/hosted.mjs target/release/mcp-server-appwrite
+```
+
+The events flow needs redis-server on PATH. The hosted runner warms 100
+operations before the measured interval. Closed-loop levels share a process
+and the paced test gets a new one. RSS is sampled every 50 ms plus interval
+endpoints, so true peaks may be higher. CPU uses process user and system ticks
+from Linux procfs. Launch time covers process creation through the first health
+poll, with 100 ms polling resolution. The client measures latency from the
+scheduled time at fixed rates, retaining queued arrivals. For saturation tests
+raise RATE and watch tail latency and failures alongside achieved throughput.
+Run each setting in a fresh process. Stop before the load generator saturates.
+
+## Earlier Python optimization study
+
+The [hybrid runtime](https://github.com/appwrite/mcp/tree/85b11af67544dbe2609ab739f7d341e6cdffcf94/rust)
+and [Rust slice](https://github.com/appwrite/mcp/tree/85b11af67544dbe2609ab739f7d341e6cdffcf94/benchmarks/rmcp)
+were intermediate experiments. The original measurements below predate the
+standalone migration.
 
 The initial study below compares the original commit to the **first Python optimization** (`8301fb8`). Its speedups are loopback measurements. No production changes or production load tests were made.
 

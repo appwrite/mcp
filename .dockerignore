@@ -13,3 +13,4 @@ tests
 
 benchmarks
 rust
+/target

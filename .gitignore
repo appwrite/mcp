@@ -18,5 +18,7 @@ server.json
 .playwright-mcp/
 .DS_Store
 
-# Exclusive lock taken by scripts/build_docs_index.py
+# Exclusive lock taken by build-docs-index
 src/mcp_server_appwrite/data/.build.lock
+/target/
+/benchmarks/rmcp/target/

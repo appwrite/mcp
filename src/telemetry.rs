@@ -1,0 +1,340 @@
+//! Hosted-only OTLP metrics. User inputs never become unbounded labels.
+use super::*;
+use axum::{extract::Request, middleware::Next, response::Response as HttpResponse};
+use opentelemetry::{
+    KeyValue as K,
+    metrics::{Counter, Histogram, MeterProvider, UpDownCounter},
+};
+use opentelemetry_sdk::{Resource, metrics::SdkMeterProvider};
+use std::{
+    collections::HashMap,
+    sync::{LazyLock, OnceLock},
+    time::Instant,
+};
+use sysinfo::{ProcessesToUpdate, System};
+type Counters = HashMap<&'static str, Counter<u64>>;
+type Histograms = HashMap<&'static str, Histogram<f64>>;
+static METRICS: OnceLock<Metrics> = OnceLock::new();
+struct Metrics {
+    _provider: SdkMeterProvider,
+    counters: Counters,
+    hist: Histograms,
+    active: UpDownCounter<i64>,
+    total: UpDownCounter<i64>,
+}
+fn client(name: &str) -> &'static str {
+    static ALIASES: LazyLock<Vec<(&str, &str)>> = LazyLock::new(|| {
+        serde_json::from_str(include_str!("../generated/known_mcp_clients.json")).unwrap()
+    });
+    if name.is_empty() {
+        return "unknown";
+    }
+    let key = name
+        .chars()
+        .take(64)
+        .collect::<String>()
+        .to_ascii_lowercase()
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
+    ALIASES
+        .iter()
+        .find(|(alias, _)| {
+            key.strip_prefix(alias)
+                .is_some_and(|s| s.is_empty() || s.starts_with('-'))
+        })
+        .map_or("other", |x| x.1)
+}
+pub async fn init(version: String) {
+    if ![
+        "OTEL_EXPORTER_OTLP_ENDPOINT",
+        "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT",
+    ]
+    .iter()
+    .any(|k| env::var(k).is_ok_and(|s| !s.trim().is_empty()))
+    {
+        return;
+    }
+    if tokio::task::spawn_blocking(move || setup(version))
+        .await
+        .ok()
+        != Some(true)
+    {
+        eprintln!("OTLP metrics initialization failed");
+    }
+}
+fn setup(version: String) -> bool {
+    let Ok(exporter) = opentelemetry_otlp::MetricExporter::builder()
+        .with_http()
+        .build()
+    else {
+        return false;
+    };
+    let resource = Resource::builder()
+        .with_service_name(
+            env::var("OTEL_SERVICE_NAME").unwrap_or_else(|_| "mcp-server-appwrite".into()),
+        )
+        .with_attributes([
+            K::new("service.namespace", "appwrite"),
+            K::new("service.version", version.clone()),
+            K::new(
+                "service.instance.id",
+                env::var("HOSTNAME").unwrap_or_else(|_| uuid::Uuid::new_v4().to_string()),
+            ),
+        ])
+        .build();
+    let provider = SdkMeterProvider::builder()
+        .with_resource(resource)
+        .with_periodic_exporter(exporter)
+        .build();
+    let meter = provider.meter("mcp_server_appwrite");
+    let mut counters = Counters::new();
+    for (name, unit) in [
+        ("handshake", "{handshake}"),
+        ("messages.received", "{message}"),
+        ("jsonrpc.errors", "{error}"),
+        ("tool.calls", "{call}"),
+        ("tool.errors", "{error}"),
+        ("tool.hallucination", "{call}"),
+        ("tool.search.empty", "{search}"),
+        ("tool.deprecated", "{call}"),
+        ("elicitation", "{request}"),
+        ("apps.views", "{call}"),
+        ("apps.writes", "{call}"),
+        ("token.usage", "{token}"),
+        ("session.disconnects", "{disconnect}"),
+        ("events.ingress", "{delivery}"),
+        ("events.deliveries", "{event}"),
+        ("events.subscriptions", "{subscription}"),
+    ] {
+        counters.insert(
+            name,
+            meter
+                .u64_counter(format!("mcp.{name}"))
+                .with_unit(unit)
+                .build(),
+        );
+    }
+    let mut hist = Histograms::new();
+    for (name, unit) in [
+        ("session.duration", "s"),
+        ("message.latency", "s"),
+        ("message.size", "By"),
+        ("tool.duration", "s"),
+        ("tool.result.size", "By"),
+        ("token.usage.per.call", "{token}"),
+    ] {
+        let buckets = match unit {
+            "By" => include_str!("../generated/byte_buckets.json"),
+            "s" => include_str!("../generated/latency_buckets.json"),
+            _ => include_str!("../generated/token_buckets.json"),
+        };
+        hist.insert(
+            name,
+            meter
+                .f64_histogram(format!("mcp.{name}"))
+                .with_unit(unit)
+                .with_boundaries(serde_json::from_str(buckets).unwrap())
+                .build(),
+        );
+    }
+    let active = meter
+        .i64_up_down_counter("mcp.tool.inflight")
+        .with_unit("{call}")
+        .build();
+    let total = meter
+        .i64_up_down_counter("mcp.tool.inflight.total")
+        .with_unit("{call}")
+        .build();
+    meter
+        .u64_observable_gauge("mcp.server.info")
+        .with_unit("{server}")
+        .with_callback(move |o| {
+            o.observe(
+                1,
+                &[
+                    K::new("version", version.clone()),
+                    K::new("transport", "http"),
+                ],
+            )
+        })
+        .build();
+    if let (Ok(pid), Ok(mut sys)) = (sysinfo::get_current_pid(), System::new()) {
+        let cpu = meter.f64_gauge("mcp.cpu.usage.percent").build();
+        let mem = meter.f64_gauge("mcp.memory.usage.mb").build();
+        std::thread::spawn(move || {
+            loop {
+                sys.refresh_processes(ProcessesToUpdate::Some(&[pid]), true);
+                if let Some(p) = sys.process(pid) {
+                    cpu.record(p.cpu_usage() as f64, &[]);
+                    mem.record(p.memory() as f64 / 1048576., &[]);
+                }
+                std::thread::sleep(std::time::Duration::from_secs(10));
+            }
+        });
+    }
+    METRICS
+        .set(Metrics {
+            _provider: provider,
+            counters,
+            hist,
+            active,
+            total,
+        })
+        .is_ok()
+}
+pub fn rejected() {
+    if let Some(m) = METRICS.get() {
+        m.counters["handshake"].add(
+            1,
+            &[
+                K::new("status", "failure"),
+                K::new("client_id", "unknown"),
+                K::new("reason", "invalid_token"),
+            ],
+        );
+    }
+}
+pub async fn message(req: Request, next: Next) -> HttpResponse {
+    let Some(m) = METRICS.get() else {
+        return next.run(req).await;
+    };
+    let start = Instant::now();
+    let label = req
+        .headers()
+        .get("user-agent")
+        .and_then(|s| s.to_str().ok())
+        .map(client)
+        .unwrap_or("unknown");
+    let method = req
+        .headers()
+        .get("mcp-method")
+        .and_then(|s| s.to_str().ok())
+        .unwrap_or("unknown");
+    let method = match method {
+        "tools/list"
+        | "tools/call"
+        | "resources/read"
+        | "resources/list"
+        | "resources/templates/list"
+        | "initialize"
+        | "ping"
+        | "server/discover"
+        | "notifications/initialized"
+        | "events/list"
+        | "events/subscribe"
+        | "events/unsubscribe"
+        | "events/stream" => method.to_owned(),
+        _ => "unknown".into(),
+    };
+    let length = |h: &axum::http::HeaderMap, direction: &'static str| {
+        if let Some(size) = h
+            .get("content-length")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.parse::<u64>().ok())
+        {
+            m.hist["message.size"].record(size as f64, &[K::new("direction", direction)]);
+        }
+    };
+    length(req.headers(), "input");
+    let resp = next.run(req).await;
+    length(resp.headers(), "output");
+    let outcome = if resp.status().is_success() {
+        "success"
+    } else {
+        "error"
+    };
+    if method == "initialize" {
+        m.counters["handshake"].add(1, &[K::new("status", outcome), K::new("client_id", label)]);
+    }
+    let attr = K::new("msg_type", method);
+    m.hist["message.latency"].record(start.elapsed().as_secs_f64(), std::slice::from_ref(&attr));
+    m.counters["messages.received"].add(
+        1,
+        &[attr, K::new("client_id", label), K::new("outcome", outcome)],
+    );
+    resp
+}
+pub struct Tool {
+    name: K,
+    client: K,
+    catalog: K,
+    start: Instant,
+    input: usize,
+    metrics: &'static Metrics,
+}
+impl Tool {
+    pub fn start(state: &State, ctx: &Ctx, name: &str, a: &V) -> Option<Self> {
+        let m = METRICS.get()?;
+        let label = ctx
+            .client_info()
+            .map(|c| client(&c.name))
+            .unwrap_or("unknown");
+        let known = state.tools[1]
+            .tools
+            .iter()
+            .find(|t| t.name == name)
+            .map_or("unknown", |t| t.name.as_ref());
+        let tool = state
+            .index
+            .route(string(arg(a, "tool_name")))
+            .map_or("unknown", |r| r.name.as_str());
+        let name = K::new("tool_name", known.to_owned());
+        m.active.add(1, std::slice::from_ref(&name));
+        m.total.add(1, &[]);
+        Some(Self {
+            name,
+            metrics: m,
+            client: K::new("client_id", label),
+            catalog: K::new("catalog_tool", tool.to_owned()),
+            input: a.to_string().chars().count(),
+            start: Instant::now(),
+        })
+    }
+    pub fn finish(self, result: &V) {
+        let m = self.metrics;
+        let error = result["isError"] == true;
+        let status = K::new("status", if error { "error" } else { "success" });
+        let attrs = std::slice::from_ref(&self.name);
+        m.hist["tool.duration"].record(self.start.elapsed().as_secs_f64(), attrs);
+        m.counters["tool.calls"].add(1, &[self.name.clone(), self.client.clone(), status]);
+        if error {
+            m.counters["tool.errors"].add(
+                1,
+                &[
+                    self.name.clone(),
+                    self.catalog.clone(),
+                    self.client.clone(),
+                    K::new("error_type", "tool_error"),
+                    K::new("error_category", "internal"),
+                ],
+            );
+        }
+        let output = result["content"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|part| string(&part["text"]).chars().count())
+            .sum::<usize>();
+        let mut total = 0;
+        for (dir, size) in [("input", self.input), ("output", output)] {
+            if size > 0 {
+                let tokens = (size as u64 / 4).max(1);
+                total += tokens;
+                m.counters["token.usage"]
+                    .add(tokens, &[self.name.clone(), K::new("direction", dir)]);
+            }
+        }
+        m.hist["token.usage.per.call"].record(total as f64, attrs);
+        m.hist["tool.result.size"].record(output as f64, attrs);
+    }
+}
+impl Drop for Tool {
+    fn drop(&mut self) {
+        self.metrics
+            .active
+            .add(-1, std::slice::from_ref(&self.name));
+        self.metrics.total.add(-1, &[]);
+    }
+}

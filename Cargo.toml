@@ -1,0 +1,64 @@
+[package]
+name = "mcp-server-appwrite"
+version = "0.1.0"
+edition = "2024"
+publish = false
+default-run = "mcp-server-appwrite"
+
+[[bin]]
+name = "mcp-server-appwrite"
+path = "src/main.rs"
+
+[dependencies]
+ring = "0.17"
+ipnet = "2"
+async-stream = "0.3"
+futures-util = "0.3"
+redis = { version = "1.8", default-features = false, features = ["tokio-comp"] }
+appwrite-console = { package = "appwrite-console-unofficial", version = "=0.1.0" }
+axum = "0.8"
+reqwest = { version = "0.13", features = ["json", "query", "multipart"] }
+clap = {version = "4", features=["derive","env"]}
+chrono = {version="0.4"}
+dotenvy = {version="0.15"}
+sha2 = {version="0.11"}
+base64 = {version="0.22"}
+uuid = {version="1",features=["v4"]}
+regex = {version="1"}
+jsonwebtoken = {version="9"}
+zip = {version="4",default-features=false,features=["deflate"]}
+percent-encoding = {version="2"}
+rmcp = { version = "=3.13.0", default-features = false, features = ["server", "transport-io", "transport-streamable-http-server"] }
+tokio = { version = "1", features = ["rt-multi-thread","macros","sync","fs"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+serde = {version="1",features=["derive"]}
+
+[dev-dependencies]
+wiremock = "=0.6.5"
+
+[dependencies.opentelemetry]
+version = "0.33"
+default-features = false
+features = ["metrics"]
+
+[dependencies.opentelemetry_sdk]
+version = "0.33"
+default-features = false
+features = ["metrics"]
+
+[dependencies.opentelemetry-otlp]
+version = "0.33"
+default-features = false
+features = ["metrics","http-proto","reqwest-blocking-client","reqwest-rustls"]
+
+[dependencies.sysinfo]
+version = "0.40"
+default-features = false
+features = ["system"]
+
+[[bin]]
+name = "build-docs-index"
+path = "scripts/index.rs"
+
+[dependencies.tempfile]
+version = "3"
