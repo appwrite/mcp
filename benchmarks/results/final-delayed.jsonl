@@ -1,0 +1,1 @@
+{"case": "mixed", "workers": 8, "rate": 40.0, "delay": 25.0, "transport": "http", "warm_region": true, "docs": true, "n": 800, "errors": 0, "startup_ms": 1337, "rps": 39.98, "cpu_ms": 4.224, "rss_mib": [245.95, 247.81, 247.69], "ms": [10.238, 45.773, 52.898, 192.92], "phases": null, "peak_traced_delta": null}

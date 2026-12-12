@@ -98,6 +98,7 @@ class DocsSearchTests(unittest.TestCase):
     def test_unavailable_without_embedder(self):
         search = DocsSearch(data_dir=self.data_dir, embedder=None)
         self.assertFalse(search.available)
+        self.assertIsNone(search._vectors)
         with self.assertRaisesRegex(RuntimeError, "unavailable"):
             search.search({"query": "databases query"})
 

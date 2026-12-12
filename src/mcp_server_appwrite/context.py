@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
+from threading import Lock
 from typing import Any
 
 from appwrite_console.client import Client
@@ -351,14 +354,38 @@ def _project_context(
     return project_summary
 
 
+# Admit one parallel batch per process. Other requests keep their serial
+# path instead of queuing behind a slow project or multiplying thread counts.
+_probe_batch = Lock()
+
+
+def _probe_services(client: Client, params: dict[str, Any]) -> list[_CallResult]:
+    paths = [str(probe["path"]) for probe in SERVICE_PROBES.values()]
+    if not _probe_batch.acquire(blocking=False):
+        return [_safe_call(client, "get", path, params) for path in paths]
+    try:
+        # Client.call copies headers and params and opens a fresh requests
+        # session per GET. Keep the scoped client read-only across workers.
+        with ThreadPoolExecutor(max_workers=4, thread_name_prefix="context") as pool:
+            futures = [
+                pool.submit(copy_context().run, _safe_call, client, "get", path, params)
+                for path in paths
+            ]
+            return [future.result() for future in futures]
+    finally:
+        _probe_batch.release()
+
+
 def _summarize_services(
     client: Client, sample_limit: int, service_detail: str
 ) -> dict[str, Any]:
     services: dict[str, Any] = {}
     query_limit = 1 if service_detail == "totals" else sample_limit
     params = {"queries": [Query.limit(query_limit)]}
-    for service_name, probe in SERVICE_PROBES.items():
-        result = _safe_call(client, "get", str(probe["path"]), params)
+    results = _probe_services(client, params)
+    for (service_name, probe), result in zip(
+        SERVICE_PROBES.items(), results, strict=True
+    ):
         if not result.ok:
             services[service_name] = {"error": result.error}
             continue

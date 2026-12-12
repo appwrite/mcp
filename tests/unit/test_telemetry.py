@@ -253,6 +253,8 @@ class MessageTests(TelemetryHarness):
         self.assertAttr(messages[0], "client_id", "claude-code")
         latency = self.points("mcp.message.latency")
         self.assertEqual(latency[0].count, 1)
+        self.assertIn(0.001, latency[0].explicit_bounds)
+        self.assertIn(5, latency[0].explicit_bounds)
         self.assertEqual(self.points("mcp.jsonrpc.errors"), [])
 
     def test_message_error_emits_jsonrpc_error(self):
@@ -296,6 +298,9 @@ class ToolExecutionTests(TelemetryHarness):
         self.assertEqual(inflight[0].value, 0)
         inflight_total = self.points("mcp.tool.inflight.total")
         self.assertEqual(inflight_total[0].value, 0)
+        duration = self.points("mcp.tool.duration")[0]
+        self.assertIn(0.25, duration.explicit_bounds)
+        self.assertIn(10, duration.explicit_bounds)
         result_size = self.points("mcp.tool.result.size")
         self.assertEqual(result_size[0].sum, 2000)
         tokens = {

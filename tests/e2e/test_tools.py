@@ -19,7 +19,9 @@ import base64
 import hashlib
 import json
 import socket
+import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 from unittest import mock
 from urllib.parse import unquote
@@ -1025,6 +1027,53 @@ class ToolsFlow(unittest.TestCase):
         self.assertFalse(result.get("isError"), result)
         self.assertNotIn(
             "x-appwrite-environment", cloud.headers("GET", "/v1/webhooks")[-1]
+        )
+
+    def test_context_probes_overlap_without_crossing_environments(self):
+        started = threading.Event()
+        release = threading.Event()
+        other_probe = threading.Event()
+
+        def hold():
+            started.set()
+            release.wait(10)
+
+        cloud.before("GET", "/v1/tablesdb", hold)
+        cloud.before("GET", "/v1/users", other_probe.set)
+        cloud.fail("GET", "/v1/users", status=503, times=2)
+        arguments = {"project_id": PROJECT, "environment_id": "staging"}
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            first = pool.submit(self.call, "appwrite_get_context", arguments)
+            try:
+                self.assertTrue(started.wait(5))
+                self.assertTrue(other_probe.wait(5))
+                # A concurrent context must make progress while the first
+                # batch is blocked, using its own project headers.
+                second = self.call("appwrite_get_context", {"project_id": PROJECT})
+                self.assertFalse(second.get("isError"), second)
+                self.assertFalse(first.done())
+            finally:
+                release.set()
+        result = first.result()
+        project = json.loads(self.text(result))["projects"][0]
+        self.assertEqual(project["environmentId"], "staging")
+        self.assertEqual(
+            list(project["services"]),
+            [
+                "tablesdb",
+                "users",
+                "storage",
+                "functions",
+                "sites",
+                "analytics",
+                "messaging",
+                "teams",
+            ],
+        )
+        self.assertIn("503", project["services"]["users"]["error"])
+        headers = cloud.headers("GET", "/v1/users")
+        self.assertCountEqual(
+            [h.get("x-appwrite-environment") for h in headers[-2:]], ["staging", None]
         )
 
     def test_context_lists_and_summarizes_environments(self):

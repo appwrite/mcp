@@ -96,7 +96,7 @@ class DocsSearch:
         self._vectors = None  # np.ndarray [N, D], L2-normalized
         self._chunk_page = None  # np.ndarray [N] int, index into self._pages
         self._pages: list[dict[str, Any]] = []
-        self._index_loaded = self._load_index()
+        self._index_loaded = self._embedder is not None and self._load_index()
 
     @property
     def available(self) -> bool:

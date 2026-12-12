@@ -86,6 +86,48 @@ _request_client: ContextVar[str] = ContextVar("appwrite_mcp_client", default="un
 # CPU gauge state: previous (wall clock, process cpu time) sample.
 _cpu_sample: list[float] = []
 
+# Keep the original boundaries for dashboards, adding resolution below
+# five seconds (the SDK default first positive bucket).
+_LATENCY_BUCKETS = [
+    0.0,
+    0.00001,
+    0.000025,
+    0.00005,
+    0.0001,
+    0.00025,
+    0.0005,
+    0.001,
+    0.0025,
+    0.005,
+    0.01,
+    0.025,
+    0.05,
+    0.1,
+    0.25,
+    0.5,
+    0.75,
+    1,
+    1.5,
+    2.5,
+    4,
+    5,
+    7.5,
+    10,
+    15,
+    20,
+    25,
+    50,
+    75,
+    100,
+    250,
+    500,
+    750,
+    1000,
+    2500,
+    5000,
+    7500,
+    10000,
+]
 _BYTE_BUCKETS: list[float] = [
     64,
     256,
@@ -226,6 +268,7 @@ def _build_instruments(meter: Any, transport: str, version: str) -> None:
         meter,
         "mcp.message.latency",
         unit="s",
+        boundaries=_LATENCY_BUCKETS,
         description="MCP message handler duration.",
     )
     _instruments["jsonrpc_errors"] = meter.create_counter(
@@ -250,6 +293,7 @@ def _build_instruments(meter: Any, transport: str, version: str) -> None:
         meter,
         "mcp.tool.duration",
         unit="s",
+        boundaries=_LATENCY_BUCKETS,
         description="Public operator tool duration.",
     )
     _instruments["tool_errors"] = meter.create_counter(

@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="210.0" font-family="monospace" font-size="12" fill="#192a36"><rect width="100%" height="100%" fill="white"/><text x="20" y="32" font-size="17">Baseline / search · 451 dispatch samples · frames ≥ 1.5% · orange = server · teal = dependencies</text>
+<g><title>_compute_score · 8 samples</title><rect x="45.7" y="134.0" width="19.6" height="19" fill="#ffba75"/><text x="48.7" y="148.0"></text></g>
+<g><title>_tokenize · 69 samples</title><rect x="76.6" y="154.0" width="176.5" height="19" fill="#ffba75"/><text x="79.6" y="168.0">_tokenize</text></g>
+<g><title>sub · 63 samples</title><rect x="92.0" y="174.0" width="161.0" height="19" fill="#9dd7cf"/><text x="95.0" y="188.0">sub</text></g>
+<g><title>_tokenize · 65 samples</title><rect x="254.1" y="154.0" width="166.2" height="19" fill="#ffba75"/><text x="257.1" y="168.0">_tokenize</text></g>
+<g><title>split · 61 samples</title><rect x="264.3" y="174.0" width="155.9" height="19" fill="#9dd7cf"/><text x="267.3" y="188.0">split</text></g>
+<g><title>_compute_score · 190 samples</title><rect x="66.3" y="134.0" width="487.7" height="19" fill="#ffba75"/><text x="69.3" y="148.0">_compute_score</text></g>
+<g><title>_tokenize · 52 samples</title><rect x="421.2" y="154.0" width="132.7" height="19" fill="#ffba75"/><text x="424.2" y="168.0">_tokenize</text></g>
+<g><title>_tokenize.&lt;locals&gt;.&lt;genexpr&gt; · 21 samples</title><rect x="501.0" y="174.0" width="53.0" height="19" fill="#ffba75"/><text x="504.0" y="188.0">_toke…</text></g>
+<g><title>_is_inflection · 94 samples</title><rect x="657.9" y="174.0" width="240.8" height="19" fill="#ffba75"/><text x="660.9" y="188.0">_is_inflection</text></g>
+<g><title>_is_inflection · 13 samples</title><rect x="899.6" y="174.0" width="32.4" height="19" fill="#ffba75"/><text x="902.6" y="188.0">_i…</text></g>
+<g><title>_is_inflection · 15 samples</title><rect x="933.1" y="174.0" width="37.6" height="19" fill="#ffba75"/><text x="936.1" y="188.0">_is…</text></g>
+<g><title>_is_inflection · 27 samples</title><rect x="989.7" y="174.0" width="68.4" height="19" fill="#ffba75"/><text x="992.7" y="188.0">_is_inf…</text></g>
+<g><title>_is_inflection · 7 samples</title><rect x="1069.4" y="174.0" width="17.0" height="19" fill="#ffba75"/><text x="1072.4" y="188.0"></text></g>
+<g><title>_compute_score.&lt;locals&gt;.&lt;genexpr&gt; · 192 samples</title><rect x="611.6" y="154.0" width="492.8" height="19" fill="#ffba75"/><text x="614.6" y="168.0">_compute_score.&lt;locals&gt;.&lt;genexpr&gt;</text></g>
+<g><title>_compute_score · 219 samples</title><rect x="575.6" y="134.0" width="562.3" height="19" fill="#ffba75"/><text x="578.6" y="148.0">_compute_score</text></g>
+<g><title>_compute_score.&lt;locals&gt;.&lt;genexpr&gt; · 13 samples</title><rect x="1105.4" y="154.0" width="32.4" height="19" fill="#ffba75"/><text x="1108.4" y="168.0">_c…</text></g>
+<g><title>Operator._search_catalog · 441 samples</title><rect x="27.7" y="114.0" width="1133.3" height="19" fill="#ffba75"/><text x="30.7" y="128.0">Operator._search_catalog</text></g>
+<g><title>Operator._search_tools · 450 samples</title><rect x="20.0" y="94.0" width="1156.4" height="19" fill="#ffba75"/><text x="23.0" y="108.0">Operator._search_tools</text></g>
+<g><title>Operator.execute_public_tool · 451 samples</title><rect x="20.0" y="54.0" width="1159.0" height="19" fill="#ffba75"/><text x="23.0" y="68.0">Operator.execute_public_tool</text></g>
+<g><title>Operator._dispatch_public_tool · 451 samples</title><rect x="20.0" y="74.0" width="1159.0" height="19" fill="#ffba75"/><text x="23.0" y="88.0">Operator._dispatch_public_tool</text></g></svg>

@@ -188,6 +188,7 @@ class Operator:
         self._feedback = feedback
         self._result_store = ResultStore()
         self._catalog = self._build_catalog()
+        self._search_index = _SearchIndex(self._catalog)
         self._cached_catalog_json = self._catalog_json()
         self._catalog_map = {entry.tool_name: entry for entry in self._catalog}
         self._public_tools = self._build_public_tools()
@@ -873,7 +874,9 @@ class Operator:
         service_hint_set = {_normalize_token(item) for item in (service_hints or [])}
         ranked: list[SearchResult] = []
 
-        for entry in self._catalog:
+        query_intent = _infer_query_intent(query_tokens)
+        scores = self._search_index.scores(query_tokens)
+        for index, entry in enumerate(self._catalog):
             if not include_mutating and entry.mutating:
                 continue
 
@@ -885,7 +888,12 @@ class Operator:
 
             missing_required = _get_missing_required(entry, argument_hints)
             score = _compute_score(
-                entry, query_tokens, query_lower, service_hint_set, missing_required
+                entry,
+                scores.get(index, 0),
+                query_intent,
+                query_lower,
+                service_hint_set,
+                missing_required,
             )
             # Relevance is gated by whether the query names the entry at all
             # (see _compute_score), not by a score threshold: an inflection is a
@@ -1227,52 +1235,69 @@ def _format_params_block(entry: CatalogEntry) -> str:
     return "\n".join(lines)
 
 
-def _compute_score(
-    entry: CatalogEntry,
-    query_tokens: list[str],
-    query_lower: str,
-    service_hints: set[str],
-    missing_required: list[str],
-) -> int:
-    haystack_tokens = set(
-        _tokenize(
-            " ".join(
-                [
+class _SearchIndex:
+    """Group catalog tokens by the prefix required for an inflection.
+
+    Store catalog positions, not names: each query token contributes at most
+    once per entry, even when several words share its stem. Never cache user
+    queries or request-specific hints.
+    """
+
+    def __init__(self, catalog: list[CatalogEntry]) -> None:
+        self._groups: dict[str, dict[str, list[int]]] = {}
+        for index, entry in enumerate(catalog):
+            text = " ".join(
+                (
                     entry.tool_name,
                     entry.description,
                     entry.service_name,
                     entry.resource_name,
-                ]
+                )
             )
-        )
-    )
+            for token in _tokenize(text):
+                group = self._groups.setdefault(
+                    token[:_MIN_INFLECTION_TOKEN_LENGTH], {}
+                )
+                group.setdefault(token, []).append(index)
 
-    score = 0
-    matches = 0
-    for query_token in query_tokens:
-        if query_token in haystack_tokens:
-            matches += 1
-            score += 5
-        elif any(
-            _is_inflection(query_token, haystack_token)
-            for haystack_token in haystack_tokens
-        ):
-            matches += 1
-            score += 3
+    def scores(self, tokens: list[str]) -> dict[int, int]:
+        scores: dict[int, int] = {}
+        for token in tokens:
+            group = self._groups.get(token[:_MIN_INFLECTION_TOKEN_LENGTH])
+            if not group:
+                continue
+            related: set[int] = set()
+            for word, positions in group.items():
+                if word != token and _is_inflection(token, word):
+                    related.update(positions)
+            for index in group.get(token, []):
+                related.discard(index)
+                scores[index] = scores.get(index, 0) + 5
+            for index in related:
+                scores[index] = scores.get(index, 0) + 3
+        return scores
 
+
+def _compute_score(
+    entry: CatalogEntry,
+    score: int,
+    query_intent: str | None,
+    query_lower: str,
+    service_hints: set[str],
+    missing_required: list[str],
+) -> int:
     names_this_tool = entry.tool_name.lower() in query_lower
     hinted_service = bool(
         service_hints and _normalize_token(entry.service_name) in service_hints
     )
     # An entry nothing in the query actually names is noise, however much
     # generic credit the heuristics below would award it.
-    if not matches and not hinted_service and not names_this_tool:
+    if not score and not hinted_service and not names_this_tool:
         return 0
 
     if hinted_service:
         score += 8
 
-    query_intent = _infer_query_intent(query_tokens)
     if query_intent == AMBIGUOUS_READ_INTENT:
         # Let the resource tokens decide between get and list.
         score += 6 if not entry.mutating else -5
