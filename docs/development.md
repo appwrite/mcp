@@ -1,18 +1,8 @@
 # Local development
 
-> Full contributor guide — architecture, conventions, and the pre-PR checklist
-> that mirrors CI — lives in [AGENTS.md](../AGENTS.md).
-
-## Clone and install `uv`
-
-```bash
-git clone https://github.com/appwrite/mcp.git
-cd mcp
-# Linux / macOS
-curl -LsSf https://astral.sh/uv/install.sh | sh
-# Windows (PowerShell)
-# powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
-```
+Install Rust 1.100 with rustfmt and Clippy. The catalog check also uses
+Node.js 22. Install Redis for the push test with `brew install redis` on macOS
+or `sudo apt-get install redis-server` on Ubuntu.
 
 ## Transports at a glance
 
@@ -49,41 +39,41 @@ docker compose up --build
 > through a Redis-protocol server (Dragonfly in the cluster) at
 > `MCP_EVENTS_REDIS_URL`. Compose runs Dragonfly and points the server at it; see [flags.md](flags.md#--events-push--push-delivery).
 
-**`uv` directly — HTTP:**
+**Hosted HTTP with Cargo**
 
 ```bash
 MCP_PUBLIC_URL=http://localhost:8000 APPWRITE_ENDPOINT=https://cloud.appwrite.io/v1 \
-  uv run mcp-server-appwrite --transport http
+  cargo run --locked --release -- --transport http
 ```
 
-**`uv` directly — self-hosted stdio:**
+**Self-hosted stdio with Cargo**
 
 ```bash
 APPWRITE_ENDPOINT=http://localhost:9501/v1 \
 APPWRITE_PROJECT_ID=<YOUR_PROJECT_ID> \
 APPWRITE_API_KEY=<YOUR_API_KEY> \
-  uv run mcp-server-appwrite
+  cargo run --locked --release
 ```
 
 ## Testing
 
-| Suite | Command | Needs credentials |
-| --- | --- | --- |
-| Unit | `uv run python -m unittest discover -s tests/unit -v` | No |
-| E2E | `uv run --group e2e python -m unittest discover -s tests/e2e -v` | No |
-| Integration | `uv run --extra integration python -m unittest discover -s tests/integration -v` | Yes |
+Run the same checks as CI from the repository root.
 
-E2E tests boot the real hosted HTTP app on a random localhost port and drive it
-over real HTTP like an MCP client. Only the OAuth token verifier is stubbed, so
-they need no credentials and run on every PR.
+```bash
+node scripts/catalog.mjs --check
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --release --locked
+docker build -t appwrite-mcp:ci .
+```
 
-The push-delivery flows also start a real bus on a random port: `dragonfly` when
-it is on `PATH`, as in CI, otherwise `redis-server` (`brew install redis` or
-`apt-get install redis-server`; Dragonfly has no macOS build).
+Cargo builds the real server executable for the [end-to-end tests](../tests/e2e).
+They start isolated child processes and use loopback fixtures for Appwrite,
+OAuth discovery, signing keys and OTLP. No cloud credentials are required.
+The push test starts and stops its own local Redis process.
 
-Integration tests create and delete **real** Appwrite resources. They
-authenticate via `APPWRITE_PROJECT_ID`, `APPWRITE_API_KEY`, `APPWRITE_ENDPOINT`
-(shell or `.env`) and are skipped when no credentials are present.
+To run just one group, use `cargo test --locked --test e2e stdio::` for API-key
+and Zero sessions or `cargo test --locked --test e2e hosted::` for HTTP.
 
 ## Debugging
 
@@ -95,5 +85,5 @@ npx @modelcontextprotocol/inspector
 
 To debug the hosted transport, point it at `https://mcp.appwrite.io/` and
 complete the OAuth flow when prompted. For self-hosted, start the Inspector in
-stdio mode with `uv run mcp-server-appwrite` as the command and the `APPWRITE_*`
+stdio mode with `cargo run --locked --release` as the command and the `APPWRITE_*`
 env vars above.

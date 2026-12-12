@@ -94,8 +94,8 @@ feed the MCP Apps row of the MCP dashboard (appwrite-labs/monitoring
 ## Trying it in a real host
 
 The ext-apps repository ships `basic-host`, the reference host. It connects
-without auth, so point it at a local server whose requests carry a token, for
-example the e2e harness (`tests/e2e/support.py`) with its fake Appwrite:
+without auth, so point it at a local server whose requests carry a token.
+For automated view checks, run `cargo test --locked --test e2e scoped_context_analytics_and_thumbnails`.
 
 ```bash
 git clone --depth 1 https://github.com/modelcontextprotocol/ext-apps.git

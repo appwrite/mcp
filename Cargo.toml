@@ -34,7 +34,8 @@ serde_json = { version = "1", features = ["preserve_order"] }
 serde = {version="1",features=["derive"]}
 
 [dev-dependencies]
-tokio = { version = "1", features = ["test-util"] }
+aws-lc-rs = "1"
+tokio = { version = "1", features = ["test-util", "process", "io-util", "time"] }
 wiremock = "=0.6.5"
 
 [dependencies.opentelemetry]

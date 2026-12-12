@@ -561,33 +561,15 @@ not reported.
 
 ## Testing
 
-Events are tested end to end in `tests/e2e/`: the real hosted app runs under
-uvicorn on a random localhost port, and the tests talk to it over HTTP exactly
-like ChatGPT does (`MCP-Protocol-Version: 2026-07-28`, `Mcp-Method`, `_meta`).
-Only the OAuth token verifier is stubbed, because Cloud OAuth is not reachable
-from CI. The suite needs no credentials and runs on every PR:
+Install `redis-server` on PATH and run the [hosted Events tests](../tests/e2e/hosted/events.rs).
 
 ```bash
-uv run --group e2e python -m unittest discover -s tests/e2e -v
+cargo test --locked --test e2e hosted::events
 ```
 
-The flows also play the parties around the server on localhost. An Appwrite
-REST emulator (`support.Cloud`) serves the resource reads and `/v1/webhooks`
-with Appwrite's scopes, error types and plan limit, so `events/subscribe` and
-`events/unsubscribe` write real webhooks into it. Appwrite's webhooks worker
-fires those stored webhooks, or hand-built ones, with recorded-shape bodies
-(`tests/e2e/fixtures/appwrite/`) at the real ingress, and deliveries go through
-the real dispatcher and egress to an HTTPS receiver that answers the
-verification handshake and checks every request with the official
-`standardwebhooks` library. Counters are read from the server's real OTLP
-export.
-
-Push streams run against a real bus the suite starts on a random port:
-`dragonfly` when it is on `PATH`, as in CI (pinned to the version the clusters
-run), otherwise `redis-server` (`brew install redis` or
-`apt-get install redis-server`). Two server instances share it, so a stream
-opened on one receives what Appwrite delivers to the other.
-
-Live runs against Cloud staging and production (real OAuth tokens, real
-Appwrite webhooks) are done by hand; CI plays the server's surroundings
-locally.
+The tests run the HTTP server and Redis on loopback. A local issuer signs
+short-lived tokens and serves its public key. An Appwrite fixture stores the
+managed webhook. The tests sign deliveries, read SSE notifications, cancel a
+stream and check the final response on token expiry. They also verify the
+HTTP response and OTLP drop reasons after disconnecting the listener and
+stopping Redis. No cloud credentials are needed.

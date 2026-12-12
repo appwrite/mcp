@@ -15,13 +15,8 @@ jobs:
       - run: node scripts/catalog.mjs --check
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo test --locked
-      - run: cargo build --release --locked
-      - run: node tests/stdio.mjs
-      - run: node tests/zero.mjs
-      - run: node tests/hosted.mjs
       - run: sudo apt-get update && sudo apt-get install -y redis-server
-      - run: TEST_EVENTS=1 node tests/hosted.mjs
+      - run: cargo test --release --locked
   docker:
     name: Build / Docker
     runs-on: ubuntu-latest

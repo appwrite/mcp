@@ -1,0 +1,343 @@
+use super::*;
+use std::process::Stdio;
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
+    process::{Child, ChildStdout},
+    time::{Duration, timeout},
+};
+use wiremock::{
+    Mock, MockServer, Request,
+    matchers::{any, method, path},
+};
+
+struct Session {
+    child: Child,
+    lines: Lines<BufReader<ChildStdout>>,
+    id: u32,
+}
+
+impl Session {
+    async fn start(mut cmd: Command) -> Self {
+        let mut child = cmd
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        let mut session = Self {
+            child,
+            lines,
+            id: 0,
+        };
+        session
+            .request(
+                "initialize",
+                json!({
+                    "protocolVersion":"2025-11-25","capabilities":{},
+                    "clientInfo":{"name":"e2e","version":"1"}
+                }),
+            )
+            .await;
+        session
+            .send(json!({"jsonrpc":"2.0","method":"notifications/initialized","params":{}}))
+            .await;
+        session
+    }
+
+    async fn send(&mut self, msg: V) {
+        self.child
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(format!("{msg}\n").as_bytes())
+            .await
+            .unwrap();
+    }
+
+    async fn request(&mut self, method: &str, params: V) -> V {
+        self.id += 1;
+        self.send(json!({"jsonrpc":"2.0","id":self.id,"method":method,"params":params}))
+            .await;
+        let line = timeout(Duration::from_secs(20), self.lines.next_line())
+            .await
+            .expect("stdio timeout")
+            .unwrap()
+            .expect("server exited early");
+        let msg: V = serde_json::from_str(&line).unwrap();
+        assert_eq!(msg["id"], self.id);
+        assert!(msg["result"].is_object(), "{}", msg["error"]);
+        msg["result"].clone()
+    }
+
+    async fn call(&mut self, name: &str, args: V) -> V {
+        self.request(
+            "tools/call",
+            json!({"name":format!("appwrite_{name}"),"arguments":args}),
+        )
+        .await
+    }
+
+    async fn read(&mut self, tool: &str, args: V, reveal: bool) -> V {
+        let result = self
+            .call(
+                "call_tool",
+                json!({"tool_name":tool,"arguments":args,"reveal_secrets":reveal}),
+            )
+            .await;
+        assert_ne!(result["isError"], true, "{}", text(&result));
+        serde_json::from_str(text(&result)).unwrap()
+    }
+
+    async fn buckets_error(&mut self) -> String {
+        let result = self
+            .call("call_tool", json!({"tool_name":"storage_list_buckets"}))
+            .await;
+        assert_eq!(result["isError"], true);
+        text(&result).to_owned()
+    }
+
+    async fn finish(mut self) {
+        drop(self.child.stdin.take());
+        let status = timeout(Duration::from_secs(5), self.child.wait())
+            .await
+            .expect("server did not stop on EOF")
+            .unwrap();
+        assert!(status.success(), "{status}");
+    }
+}
+
+async fn with_key(api: &MockServer) -> Session {
+    let mut cmd = server(&format!("{}/v1", api.uri()));
+    cmd.env("APPWRITE_PROJECT_ID", "fixture-project")
+        .env("APPWRITE_API_KEY", "fixture");
+    Session::start(cmd).await
+}
+
+async fn authenticated_requests(api: &MockServer) -> Vec<Request> {
+    let requests = api.received_requests().await.unwrap();
+    assert!(!requests.is_empty());
+    for r in &requests {
+        assert_eq!(r.headers["x-appwrite-project"], "fixture-project");
+        assert_eq!(r.headers["x-appwrite-key"], "fixture");
+    }
+    requests
+}
+
+#[tokio::test]
+async fn large_result_and_accepted_writes() {
+    let api = MockServer::start().await;
+    let item = json!({"$id":"example","$createdAt":"2026-01-01","$updatedAt":"2026-01-01","$permissions":[],
+        "fileSecurity":false,"name":"Example","enabled":true,"maximumFileSize":5000000,
+        "allowedFileExtensions":["jpg","png","pdf"],"compression":"none","encryption":true,
+        "antivirus":true,"transformations":true,"totalSize":0,"description":"x".repeat(400),"stripMetadata":false});
+    Mock::given(method("GET"))
+        .and(path("/v1/storage/buckets"))
+        .respond_with(ok(json!({"total":80,"buckets":vec![item.clone();80]})))
+        .mount(&api)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/storage/buckets"))
+        .respond_with(move |r: &Request| {
+            if r.body_json::<V>().unwrap()["bucketId"] == "schema-drift" {
+                ok(json!({"$id":"created","name":["unexpected"],"secret":"mask-this-value"}))
+            } else {
+                ok(item.clone())
+            }
+        })
+        .expect(2)
+        .mount(&api)
+        .await;
+    let mut session = with_key(&api).await;
+    let read = session
+        .call("call_tool", json!({"tool_name":"storage_list_buckets"}))
+        .await;
+    let uri = text(&read)
+        .split_once("stored at ")
+        .unwrap()
+        .1
+        .split_once(". Use")
+        .unwrap()
+        .0;
+    let stored = session.request("resources/read", json!({"uri":uri})).await;
+    let content: V = serde_json::from_str(stored["contents"][0]["text"].as_str().unwrap()).unwrap();
+    let data: V = serde_json::from_str(content[0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(data["buckets"].as_array().unwrap().len(), 80);
+
+    let create = |id: &str| {
+        json!({"tool_name":"storage_create_bucket","confirm_write":true,
+        "reason":"Exercise local fixture","arguments":{"bucket_id":id,"name":"Example"}})
+    };
+    let created = session.call("call_write_tool", create("example")).await;
+    assert_ne!(created["isError"], true, "{}", text(&created));
+    let refused = session
+        .call("call_tool", json!({"tool_name":"storage_create_bucket"}))
+        .await;
+    assert_eq!(refused["isError"], true);
+    let drift = session
+        .call("call_write_tool", create("schema-drift"))
+        .await;
+    assert_ne!(drift["isError"], true);
+    let warning = text(&drift);
+    for marker in ["Do not retry", "created", "secretFingerprint"] {
+        assert!(warning.contains(marker), "{warning}");
+    }
+    assert!(!warning.contains("mask-this-value"));
+    session.finish().await;
+    let requests = authenticated_requests(&api).await;
+    let writes: Vec<_> = requests.iter().filter(|r| r.method == "POST").collect();
+    assert_eq!(writes.len(), 2);
+    for (r, id) in writes.iter().zip(["example", "schema-drift"]) {
+        assert_eq!(r.headers["x-appwrite-reason"], "Exercise%20local%20fixture");
+        assert_eq!(
+            r.body_json::<V>().unwrap(),
+            json!({"bucketId":id,"name":"Example"})
+        );
+    }
+}
+
+#[tokio::test]
+async fn projections_and_model_scoped_redaction() {
+    let api = MockServer::start().await;
+    let selected = json!({"code":"product-code","uri":"catalog://item","secret":"ordinary-column"});
+    let row = selected.clone();
+    let user = json!({"$id":"a","password":"fixture-only","prefs":{"code":"visible"}});
+    let respond = move |r: &Request| match r.url.path() {
+        "/v1/users" => ok(json!({"total":1,"users":[user]})),
+        "/v1/tablesdb/db/tables/table/rows"
+            if r.url.query().unwrap_or_default().contains("select") =>
+        {
+            ok(json!({"rows":[row]}))
+        }
+        "/v1/tablesdb/db/tables/table/rows/one" => {
+            let mut data = row.clone();
+            if !r.url.query().unwrap_or_default().contains("select") {
+                data["$id"] = json!("one");
+            }
+            ok(data)
+        }
+        _ => ResponseTemplate::new(404),
+    };
+    Mock::given(any()).respond_with(respond).mount(&api).await;
+    let mut session = with_key(&api).await;
+    let select = json!({"method":"select","values":["code","uri","secret"]});
+    let mut args = json!({"database_id":"db","table_id":"table","row_id":"one"});
+    args["queries"] = json!([select.to_string()]);
+    assert_eq!(
+        session.read("tables_db_get_row", args.clone(), false).await,
+        selected
+    );
+    args.as_object_mut().unwrap().remove("queries");
+    let full = session.read("tables_db_get_row", args, false).await;
+    for (key, value) in selected.as_object().unwrap() {
+        assert_eq!(full[key], *value);
+    }
+    let list = json!({"database_id":"db","table_id":"table","queries":[select]});
+    assert_eq!(
+        session.read("tables_db_list_rows", list, false).await,
+        json!({"rows":[selected]})
+    );
+    let users = session.read("users_list", json!({}), false).await;
+    let user = &users["users"][0];
+    assert_eq!(user["password"], "[redacted]");
+    assert!(
+        regex::Regex::new("^sha256:[a-f0-9]{12}$")
+            .unwrap()
+            .is_match(user["passwordFingerprint"].as_str().unwrap())
+    );
+    assert_eq!(user["prefs"]["code"], "visible");
+    assert_eq!(
+        session.read("users_list", json!({}), true).await["users"][0]["password"],
+        "fixture-only"
+    );
+    session.finish().await;
+    authenticated_requests(&api).await;
+}
+
+#[tokio::test]
+async fn zero_expiry_claim_and_confirmed_removal() {
+    use std::sync::{Arc, Mutex};
+    let api = MockServer::start().await;
+    let endpoint = format!("{}/v1", api.uri());
+    let cmd = server(&endpoint);
+    let error = Arc::new(Mutex::new("project_key_expired"));
+    let current = error.clone();
+    let create = |remaining: u8| {
+        ResponseTemplate::new(201).set_body_json(json!({
+        "$id":"example","projectId":"demo","secret":"fixture","apiKey":"fixture-key",
+        "endpoint":endpoint,"extensionsRemaining":remaining,"expiresAt":"2030-01-01","claimBy":"2030-01-02"
+    }))
+    };
+    for remaining in [1, 0] {
+        Mock::given(method("POST"))
+            .and(path("/v1/zero"))
+            .respond_with(create(remaining))
+            .up_to_n_times(1)
+            .expect(1)
+            .mount(&api)
+            .await;
+    }
+    Mock::given(path("/v1/zero/example"))
+        .and(wiremock::matchers::query_param("secret", "fixture"))
+        .respond_with(ok(json!({"status":"active"})))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&api)
+        .await;
+    Mock::given(path("/v1/zero/example"))
+        .and(wiremock::matchers::query_param("secret", "fixture"))
+        .respond_with(ResponseTemplate::new(404).set_body_json(json!({"type":"zero_not_found"})))
+        .expect(1)
+        .mount(&api)
+        .await;
+    Mock::given(path("/v1/storage/buckets"))
+        .and(wiremock::matchers::header("x-appwrite-project", "demo"))
+        .respond_with(move |_: &Request| {
+            let kind = *current.lock().unwrap();
+            let code = if kind == "general_unknown" { 500 } else { 401 };
+            ResponseTemplate::new(code)
+                .set_body_json(json!({"code":code,"type":kind,"message":"request failed"}))
+        })
+        .expect(5)
+        .mount(&api)
+        .await;
+    let mut session = Session::start(cmd).await;
+    assert_ne!(
+        session.call("create_zero_project", json!({})).await["isError"],
+        true
+    );
+    assert!(
+        session
+            .buckets_error()
+            .await
+            .contains("appwrite_extend_zero_project")
+    );
+    *error.lock().unwrap() = "zero_expired";
+    assert!(session.buckets_error().await.contains("claimLink"));
+    *error.lock().unwrap() = "general_unknown";
+    assert!(!session.buckets_error().await.contains("claimed or deleted"));
+    *error.lock().unwrap() = "project_not_found";
+    assert!(
+        session
+            .buckets_error()
+            .await
+            .contains("APPWRITE_PROJECT_ID and APPWRITE_API_KEY")
+    );
+    assert!(
+        session
+            .buckets_error()
+            .await
+            .contains("appwrite_create_zero_project")
+    );
+    assert_ne!(
+        session.call("create_zero_project", json!({})).await["isError"],
+        true
+    );
+    *error.lock().unwrap() = "zero_expired";
+    assert!(
+        session
+            .buckets_error()
+            .await
+            .contains("cannot be extended again")
+    );
+    session.finish().await;
+}
