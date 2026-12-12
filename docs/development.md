@@ -25,7 +25,10 @@ docker compose up --build
 > before running Compose.
 
 > To enable hosted HTTP error monitoring locally, set `SENTRY_DSN`. You can also
-> set `SENTRY_ENVIRONMENT`; Compose defaults it to `development`.
+> set `SENTRY_ENVIRONMENT`. Compose defaults it to `development`.
+> Hosted operator calls report connection failures, upstream 5xx responses and
+> SDK model mismatches. Events use fixed messages and omit request arguments
+> and upstream error bodies. Stdio does not initialize Sentry.
 
 > MCP Events seals each subscription into its Appwrite webhook as a
 > [`mcp-subscription+jwe`](https://github.com/ChiragAgg5k/mcp-event-subscriptions/blob/main/profiles/encrypted-envelope.md)
@@ -74,6 +77,45 @@ The push test starts and stops its own local Redis process.
 
 To run just one group, use `cargo test --locked --test e2e stdio::` for API-key
 and Zero sessions or `cargo test --locked --test e2e hosted::` for HTTP.
+
+### Live storage smoke test
+
+CI runs this test on same-repository pull requests and pushes to main when
+`APPWRITE_ENDPOINT`, `APPWRITE_PROJECT_ID` and `APPWRITE_API_KEY` are all set.
+Use a dedicated integration project with bucket and file permissions. The test
+creates a uniquely named bucket, uploads and reads a small file, then removes
+the file and bucket. The default suite exercises the same flow on loopback.
+
+```bash
+cargo test --release --locked --test e2e stdio::storage::live_storage -- --ignored --exact
+```
+
+### Rust quality checks
+
+CI requires Cargo Machete alongside formatting, Clippy, tests and Docker.
+Additional Clippy diagnostics and LLVM line coverage appear in the job
+summaries. Coverage excludes generated sources and test fixtures.
+The hosted tests signal the server to exit on Unix so LLVM can write its profile.
+
+```bash
+cargo install --locked cargo-machete@0.10.1 cargo-llvm-cov@0.9.4
+rustup component add llvm-tools-preview
+cargo machete
+cargo tree --locked -d --depth 0
+cargo llvm-cov --locked --ignore-filename-regex '(^|/)(generated|tests)/'
+```
+
+The **Rust quality reports** workflow runs weekly and on manual dispatch.
+Cargo Bloat reports release binary size by crate. Cargo Mutants runs one of
+12 rotating groups across the operator, results, context and Zero modules.
+Review surviving mutations in the job summary to identify missing assertions.
+These scheduled jobs run separately from pull request checks.
+
+```bash
+cargo install --locked cargo-bloat@0.12.1 cargo-mutants@27.1.0
+cargo bloat --release --locked --bin mcp-server-appwrite --crates
+cargo mutants --file src/api.rs --file src/result.rs --file src/context.rs --file src/zero.rs --shard 0/12 --jobs 2 -- --locked
+```
 
 ## Debugging
 

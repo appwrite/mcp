@@ -17,6 +17,61 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: sudo apt-get update && sudo apt-get install -y redis-server
       - run: cargo test --release --locked
+      - name: Live storage smoke test
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          APPWRITE_PROJECT_ID: ${{ secrets.APPWRITE_PROJECT_ID }}
+          APPWRITE_API_KEY: ${{ secrets.APPWRITE_API_KEY }}
+          APPWRITE_ENDPOINT: ${{ secrets.APPWRITE_ENDPOINT }}
+        run: |
+          if [[ -n "$APPWRITE_PROJECT_ID" && -n "$APPWRITE_API_KEY" && -n "$APPWRITE_ENDPOINT" ]]; then
+            cargo test --release --locked --test e2e stdio::storage::live_storage -- --ignored --exact
+          else
+            echo "Live storage test skipped because integration credentials are unavailable." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Additional Clippy diagnostics
+        shell: bash
+        continue-on-error: true
+        run: |
+          cargo clippy --locked --bins --message-format=short -- \
+            -W clippy::cognitive_complexity -W clippy::cast_possible_truncation \
+            -W clippy::cast_sign_loss -W clippy::unwrap_used -W clippy::redundant_clone \
+            -W clippy::significant_drop_tightening 2>&1 | tee "$RUNNER_TEMP/clippy.txt"
+          {
+            echo '### Advisory Clippy diagnostics'
+            echo '```'
+            grep -E '^(src|scripts)/.*warning:' "$RUNNER_TEMP/clippy.txt" || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+  dependencies:
+    name: Unused dependencies
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - run: rustup toolchain install 1.100.0 --profile minimal && rustup default 1.100.0
+      - run: cargo install --locked cargo-machete@0.10.1
+      - run: cargo machete
+      - name: Duplicate dependency versions
+        run: cargo tree --locked -d --depth 0 >> "$GITHUB_STEP_SUMMARY"
+  coverage:
+    name: Rust coverage (advisory)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - run: rustup toolchain install 1.100.0 --profile minimal --component llvm-tools-preview && rustup default 1.100.0
+      - run: sudo apt-get update && sudo apt-get install -y redis-server
+      - run: cargo install --locked cargo-llvm-cov@0.9.4
+      - name: Measure handwritten Rust coverage
+        shell: bash
+        run: |
+          cargo llvm-cov --locked --ignore-filename-regex '(^|/)(generated|tests)/' | tee "$RUNNER_TEMP/coverage.txt"
+          {
+            echo '### Rust coverage'
+            echo '```'
+            sed -n '/^Filename/,$p' "$RUNNER_TEMP/coverage.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
   docker:
     name: Build / Docker
     runs-on: ubuntu-latest
