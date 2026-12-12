@@ -287,7 +287,7 @@ pub async fn serve(server: Server, args: Args) -> Result<(), Box<dyn std::error:
         .route_service("/", service(server.clone()))
         .route_service("/mcp", service(server.clone()));
     let (router, ingress) = if events::flag(&args.events) {
-        events::install(router, server.clone(), public.clone(), &args.events_push)
+        events::install(router, server.clone(), public.clone(), &args.events_push)?
     } else {
         (router, Router::new())
     };

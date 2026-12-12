@@ -18,9 +18,7 @@ pub(super) async fn receive(
             .and_then(|v| v.to_str().ok())
             .unwrap_or_default()
     };
-    let Some(keys) = &events.keys else {
-        return StatusCode::SERVICE_UNAVAILABLE;
-    };
+    let keys = &events.keys;
     let Some(auth) = header("authorization")
         .split_once(' ')
         .filter(|(k, _)| k.eq_ignore_ascii_case("basic"))
@@ -76,16 +74,20 @@ pub(super) async fn receive(
     }
     let event = json!({"eventId":envelope::id("evt",&json!([delivery,id])),"name":name,"timestamp":time.unwrap_or_else(||Utc::now().to_rfc3339_opts(SecondsFormat::Millis,true)),"data":data,"cursor":null});
     if record["delivery"]["mode"] == "push" {
-        if let Some(bus) = &events.bus {
-            use redis::AsyncCommands;
-            let _ = timeout(Duration::from_secs(5), async {
-                let mut conn = bus.get_multiplexed_async_connection().await?;
-                conn.publish::<_, _, usize>(format!("mcp:events:{id}"), event.to_string())
-                    .await
-            })
-            .await;
-        }
-        return StatusCode::OK;
+        use redis::AsyncCommands;
+        let Some(bus) = &events.bus else {
+            return StatusCode::SERVICE_UNAVAILABLE;
+        };
+        return match timeout(Duration::from_secs(5), async {
+            let mut conn = bus.get_multiplexed_async_connection().await?;
+            conn.publish::<_, _, usize>(format!("mcp:events:{id}"), event.to_string())
+                .await
+        })
+        .await
+        {
+            Ok(Ok(_)) => StatusCode::OK,
+            _ => StatusCode::SERVICE_UNAVAILABLE,
+        };
     }
     let mut pending = events.pending.lock().await;
     if pending.values().sum::<usize>() >= 1024 || pending.get(&id).copied().unwrap_or(0) >= 64 {

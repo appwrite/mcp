@@ -1,7 +1,7 @@
 // Local authorization server and Appwrite fixtures, with a new keypair per run.
 import { readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import {
@@ -218,9 +218,10 @@ await once(fixture, "listening");
 const endpoint = "http://" + host + ":" + fixture.address().port + "/v1";
 const issuer = endpoint + "/oauth2/console";
 const tokens = { a: token("a"), b: token("b") };
+const binary = process.argv[2] ?? "target/release/mcp-server-appwrite";
 const launched = performance.now();
 const child = spawn(
-  process.argv[2] ?? "target/release/mcp-server-appwrite",
+  binary,
   ["--transport", "http"],
   {
     stdio: ["ignore", "ignore", load ? "ignore" : "inherit"],
@@ -295,6 +296,24 @@ try {
   }
   const startup = performance.now() - launched;
   if (events) {
+    for (const keys of [undefined, "fixture:invalid"]) {
+      const bad = spawnSync(binary, ["--transport", "http"], {
+        env: {
+          ...flags,
+          MCP_EVENTS_SEALING_KEYS: keys,
+          PYTHON_DOTENV_DISABLED: "1",
+          APPWRITE_ENDPOINT: endpoint,
+          MCP_PUBLIC_URL: base,
+          HOST: host,
+          PORT: "0",
+        },
+        timeout: 10000,
+        encoding: "utf8",
+      });
+      assert.ifError(bad.error);
+      assert.equal(bad.status, 1);
+      assert.match(bad.stderr, /MCP_EVENTS_SEALING_KEYS/);
+    }
     assert.equal(await call("events/list", {}, ""), 401);
     const catalog = (await call("events/list")).events;
     assert.equal(catalog.length, 6);
@@ -336,14 +355,15 @@ try {
     const signature = createHmac("sha1", hook.secret)
       .update(hook.url + body)
       .digest("base64");
+    const signedHook = hook;
     const send = (signature) =>
-      fetch(hook.url, {
+      fetch(signedHook.url, {
         method: "POST",
         body,
         headers: {
           authorization:
             "Basic " +
-            Buffer.from(hook.authUsername + ":" + hook.authPassword).toString(
+            Buffer.from(signedHook.authUsername + ":" + signedHook.authPassword).toString(
               "base64",
             ),
           "x-appwrite-webhook-signature": signature,
@@ -376,6 +396,11 @@ try {
     ]);
     for (let i = 0; i < 60 && hook; i++) await sleep(50);
     assert.equal(hook, undefined, "expired stream cleanup");
+    const stopped = once(redis, "exit");
+    redis.kill();
+    await stopped;
+    assert.equal((await send(signature)).status, 503);
+    console.log("Invalid sealing keys and Redis outage handling passed");
     console.log("Clean final JSON-RPC response on token expiry passed");
     console.log(
       "Signed ingress, event projection, Redis push and stream cancellation passed",

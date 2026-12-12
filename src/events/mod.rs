@@ -24,7 +24,7 @@ static CATALOG: LazyLock<V> = LazyLock::new(|| {
 struct Events {
     server: Server,
     public: String,
-    keys: Option<envelope::Keyring>,
+    keys: envelope::Keyring,
     reads: Semaphore,
     pending: Mutex<std::collections::HashMap<String, usize>>,
     streams: Mutex<std::collections::HashMap<String, usize>>,
@@ -50,7 +50,12 @@ pub fn flag(value: &str) -> bool {
         "1" | "true" | "yes" | "on"
     )
 }
-pub fn install(router: Router, server: Server, public: String, push: &str) -> (Router, Router) {
+pub fn install(
+    router: Router,
+    server: Server,
+    public: String,
+    push: &str,
+) -> Result<(Router, Router), &'static str> {
     let bus = if flag(push) {
         env::var("MCP_EVENTS_REDIS_URL")
             .ok()
@@ -63,18 +68,19 @@ pub fn install(router: Router, server: Server, public: String, push: &str) -> (R
         public,
         keys: env::var("MCP_EVENTS_SEALING_KEYS")
             .ok()
-            .and_then(|s| envelope::Keyring::parse(&s)),
+            .and_then(|s| envelope::Keyring::parse(&s))
+            .ok_or("Events requires valid MCP_EVENTS_SEALING_KEYS")?,
         reads: Semaphore::new(16),
         pending: Mutex::default(),
         streams: Mutex::default(),
         bus,
     });
-    (
+    Ok((
         router.route_layer(from_fn_with_state(events.clone(), rpc)),
         Router::new()
             .route("/appwrite/webhooks/{id}", post(ingress::receive))
             .with_state(events),
-    )
+    ))
 }
 async fn rpc(Shared(events): Shared<Arc<Events>>, request: Request, next: Next) -> Http {
     if request.method() != "POST" {

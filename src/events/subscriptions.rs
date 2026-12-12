@@ -283,12 +283,7 @@ impl Subscription {
     }
     async fn save(&self, ttl: i64, renew: bool) -> Result<V> {
         let id = &self.id;
-        let keys = self
-            .events
-            .keys
-            .as_ref()
-            .ok_or_else(|| internal(String::new()))?;
-        let key = &keys.0[0];
+        let key = &self.events.keys.0[0];
         let name = string(&self.params["name"]);
         let a = &self.params["arguments"];
         let expires = Utc::now().timestamp_millis() + ttl;
