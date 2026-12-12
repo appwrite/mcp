@@ -6,8 +6,8 @@ on:
 permissions:
   contents: read
 jobs:
-  native:
-    name: Rust and end-to-end tests
+  tests:
+    name: Tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
@@ -23,6 +23,7 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y redis-server
       - run: TEST_EVENTS=1 node tests/hosted.mjs
   docker:
+    name: Build / Docker
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
