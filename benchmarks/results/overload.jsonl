@@ -1,0 +1,1 @@
+{"case": "mixed", "n": 2500, "errors": 0, "startup_ms": 2201, "rps": 384.49, "cpu_ms": 2.916, "rss_mib": [197.47, 202.67, 202.67], "ms": [1083.803, 1696.185, 1812.46, 1934.692], "peak_traced_delta": null}

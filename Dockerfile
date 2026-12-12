@@ -1,26 +1,17 @@
-FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS base
-
-ENV PYTHONUNBUFFERED=1 \
-    UV_COMPILE_BYTECODE=1 \
-    UV_LINK_MODE=copy
-
+FROM rust:1.100-bookworm AS build
 WORKDIR /app
-
+COPY Cargo.toml Cargo.lock ./
+COPY generated generated
+COPY src src
+COPY scripts/index.rs scripts/index.rs
 ARG PACKAGE_VERSION=0.0.0+docker
-ENV SETUPTOOLS_SCM_PRETEND_VERSION=${PACKAGE_VERSION}
+RUN PACKAGE_VERSION="${PACKAGE_VERSION}" cargo build --locked --release --bin mcp-server-appwrite
 
-COPY --from=ghcr.io/astral-sh/uv:0.11.22@sha256:16b63af0e7342dd372da9ca989ea9fa542fc68f4640972d59a8450a5240fe42e /uv /usr/local/bin/uv
-
-COPY pyproject.toml uv.lock README.md ./
-COPY src ./src
-
-RUN uv sync --frozen --no-dev
-
-ENV HOST=0.0.0.0 \
-    PORT=8000 \
-    MCP_TRANSPORT=http \
-    APPWRITE_ENDPOINT=https://cloud.appwrite.io/v1
-
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl && rm -rf /var/lib/apt/lists/*
+COPY --from=build /app/target/release/mcp-server-appwrite /usr/local/bin/
+COPY licenses/appwrite-console/LICENSE /usr/share/doc/appwrite-console/LICENSE
+ENV HOST=0.0.0.0 PORT=8000 MCP_TRANSPORT=http APPWRITE_ENDPOINT=https://cloud.appwrite.io/v1
 EXPOSE 8000
-
-CMD ["uv", "run", "--no-sync", "mcp-server-appwrite", "--transport", "http"]
+USER 65532:65532
+CMD ["mcp-server-appwrite", "--transport", "http"]

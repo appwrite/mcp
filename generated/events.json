@@ -1,0 +1,462 @@
+{
+  "functions.execution.failed": {
+    "descriptor": {
+      "name": "functions.execution.failed",
+      "description": "A function execution finished with status failed: synchronous, asynchronous, scheduled or event-triggered runs. Executions served through function domains are not covered.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "project_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,35}$",
+            "description": "Appwrite project ID to watch."
+          },
+          "function_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,35}$",
+            "description": "ID of the function to watch."
+          }
+        },
+        "required": [
+          "project_id",
+          "function_id"
+        ],
+        "additionalProperties": false
+      },
+      "payloadSchema": {
+        "type": "object",
+        "properties": {
+          "function_id": {
+            "type": "string",
+            "description": "ID of the function."
+          },
+          "execution_id": {
+            "type": "string",
+            "description": "ID of the execution."
+          },
+          "status": {
+            "type": "string",
+            "description": "Execution status.",
+            "enum": [
+              "failed"
+            ]
+          },
+          "trigger": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What started the execution: http, schedule or event."
+          },
+          "response_status_code": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "HTTP status code the function responded with."
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When the execution started.",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "function_id",
+          "execution_id",
+          "status",
+          "trigger",
+          "response_status_code",
+          "created_at"
+        ],
+        "additionalProperties": false
+      },
+      "delivery": [
+        "webhook"
+      ]
+    },
+    "templates": [
+      "functions.{function_id}.executions.*.update",
+      "functions.{function_id}.executions.*.create"
+    ],
+    "access": "/functions/{function_id}",
+    "params": {},
+    "status": [
+      "failed"
+    ]
+  },
+  "functions.deployment.completed": {
+    "descriptor": {
+      "name": "functions.deployment.completed",
+      "description": "A function deployment finished building, as ready or failed.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "project_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,35}$",
+            "description": "Appwrite project ID to watch."
+          },
+          "function_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,35}$",
+            "description": "ID of the function to watch."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ready",
+              "failed"
+            ],
+            "description": "Only deliver deployments that end in this status. Omit for both."
+          }
+        },
+        "required": [
+          "project_id",
+          "function_id"
+        ],
+        "additionalProperties": false
+      },
+      "payloadSchema": {
+        "type": "object",
+        "properties": {
+          "function_id": {
+            "type": "string",
+            "description": "ID of the function."
+          },
+          "deployment_id": {
+            "type": "string",
+            "description": "ID of the deployment."
+          },
+          "status": {
+            "type": "string",
+            "description": "Final deployment status.",
+            "enum": [
+              "ready",
+              "failed"
+            ]
+          },
+          "updated_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When the deployment reached its final status.",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "function_id",
+          "deployment_id",
+          "status",
+          "updated_at"
+        ],
+        "additionalProperties": false
+      },
+      "delivery": [
+        "webhook"
+      ]
+    },
+    "templates": [
+      "functions.{function_id}.deployments.*.update"
+    ],
+    "access": "/functions/{function_id}",
+    "params": {},
+    "status": [
+      "ready",
+      "failed"
+    ]
+  },
+  "sites.deployment.completed": {
+    "descriptor": {
+      "name": "sites.deployment.completed",
+      "description": "A site deployment finished building, as ready or failed.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "project_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,35}$",
+            "description": "Appwrite project ID to watch."
+          },
+          "site_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,35}$",
+            "description": "ID of the site to watch."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ready",
+              "failed"
+            ],
+            "description": "Only deliver deployments that end in this status. Omit for both."
+          }
+        },
+        "required": [
+          "project_id",
+          "site_id"
+        ],
+        "additionalProperties": false
+      },
+      "payloadSchema": {
+        "type": "object",
+        "properties": {
+          "site_id": {
+            "type": "string",
+            "description": "ID of the site."
+          },
+          "deployment_id": {
+            "type": "string",
+            "description": "ID of the deployment."
+          },
+          "status": {
+            "type": "string",
+            "description": "Final deployment status.",
+            "enum": [
+              "ready",
+              "failed"
+            ]
+          },
+          "updated_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When the deployment reached its final status.",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "site_id",
+          "deployment_id",
+          "status",
+          "updated_at"
+        ],
+        "additionalProperties": false
+      },
+      "delivery": [
+        "webhook"
+      ]
+    },
+    "templates": [
+      "sites.{site_id}.deployments.*.update"
+    ],
+    "access": "/sites/{site_id}",
+    "params": {},
+    "status": [
+      "ready",
+      "failed"
+    ]
+  },
+  "tablesdb.row.created": {
+    "descriptor": {
+      "name": "tablesdb.row.created",
+      "description": "A row was created in a TablesDB table.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "project_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,35}$",
+            "description": "Appwrite project ID to watch."
+          },
+          "database_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,35}$",
+            "description": "ID of the database."
+          },
+          "table_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,35}$",
+            "description": "ID of the table to watch."
+          }
+        },
+        "required": [
+          "project_id",
+          "database_id",
+          "table_id"
+        ],
+        "additionalProperties": false
+      },
+      "payloadSchema": {
+        "type": "object",
+        "properties": {
+          "database_id": {
+            "type": "string",
+            "description": "ID of the database."
+          },
+          "table_id": {
+            "type": "string",
+            "description": "ID of the table."
+          },
+          "row_id": {
+            "type": "string",
+            "description": "ID of the new row."
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When the row was created.",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "database_id",
+          "table_id",
+          "row_id",
+          "created_at"
+        ],
+        "additionalProperties": false
+      },
+      "delivery": [
+        "webhook"
+      ]
+    },
+    "templates": [
+      "tablesdb.{database_id}.tables.{table_id}.rows.*.create"
+    ],
+    "access": "/tablesdb/{database_id}/tables/{table_id}",
+    "params": {},
+    "status": null
+  },
+  "storage.file.created": {
+    "descriptor": {
+      "name": "storage.file.created",
+      "description": "A file was uploaded to a storage bucket.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "project_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,35}$",
+            "description": "Appwrite project ID to watch."
+          },
+          "bucket_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,35}$",
+            "description": "ID of the bucket to watch."
+          }
+        },
+        "required": [
+          "project_id",
+          "bucket_id"
+        ],
+        "additionalProperties": false
+      },
+      "payloadSchema": {
+        "type": "object",
+        "properties": {
+          "bucket_id": {
+            "type": "string",
+            "description": "ID of the bucket."
+          },
+          "file_id": {
+            "type": "string",
+            "description": "ID of the new file."
+          },
+          "mime_type": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "MIME type of the file."
+          },
+          "size": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Original file size in bytes."
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When the file was uploaded.",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "bucket_id",
+          "file_id",
+          "mime_type",
+          "size",
+          "created_at"
+        ],
+        "additionalProperties": false
+      },
+      "delivery": [
+        "webhook"
+      ]
+    },
+    "templates": [
+      "buckets.{bucket_id}.files.*.create"
+    ],
+    "access": "/storage/buckets/{bucket_id}",
+    "params": {},
+    "status": null
+  },
+  "users.user.created": {
+    "descriptor": {
+      "name": "users.user.created",
+      "description": "A user signed up or was created in the project.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "project_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,35}$",
+            "description": "Appwrite project ID to watch."
+          }
+        },
+        "required": [
+          "project_id"
+        ],
+        "additionalProperties": false
+      },
+      "payloadSchema": {
+        "type": "object",
+        "properties": {
+          "user_id": {
+            "type": "string",
+            "description": "ID of the new user."
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When the user was created.",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "user_id",
+          "created_at"
+        ],
+        "additionalProperties": false
+      },
+      "delivery": [
+        "webhook"
+      ]
+    },
+    "templates": [
+      "users.*.create"
+    ],
+    "access": "/users",
+    "params": {
+      "queries": [
+        "{\"method\":\"limit\",\"values\":[1]}"
+      ],
+      "total": false
+    },
+    "status": null
+  }
+}

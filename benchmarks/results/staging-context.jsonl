@@ -1,0 +1,4 @@
+{"build": "baseline", "startup_ms": 1396, "first_ms": 1506.656, "median_ms": 1712.704, "ms": [1748.443, 1676.965], "cpu_ms": 169.899, "rss_mib": 238.2}
+{"build": "final", "startup_ms": 1197, "first_ms": 590.948, "median_ms": 494.67949999999996, "ms": [526.824, 462.535], "cpu_ms": 73.234, "rss_mib": 134.08}
+{"build": "final", "startup_ms": 1494, "first_ms": 495.981, "median_ms": 513.197, "ms": [441.012, 585.382], "cpu_ms": 78.088, "rss_mib": 134.08}
+{"build": "baseline", "startup_ms": 1718, "first_ms": 1646.317, "median_ms": 1420.1889999999999, "ms": [1348.482, 1491.896], "cpu_ms": 116.54, "rss_mib": 120.97}

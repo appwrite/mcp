@@ -14,9 +14,14 @@ env:
   RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
 
 jobs:
-  publish:
-    name: Release build and publish to PyPI
-    runs-on: ubuntu-latest
+  wheels:
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
     permissions:
       contents: read
     steps:
@@ -36,7 +41,7 @@ jobs:
       - name: Install build dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install build==1.5.0 twine==7.0.0
+          pip install "maturin>=1.9,<2"
 
       - name: Derive release version
         run: |
@@ -47,7 +52,25 @@ jobs:
           fi
 
       - name: Build package
-        run: python -m build
+        run: |
+          export PACKAGE_VERSION="${RELEASE_TAG#v}"
+          sed -i.bak "s/^version = .*/version = \"${PACKAGE_VERSION}\"/" Cargo.toml
+          cargo metadata --format-version 1 > /dev/null
+          maturin build --release --locked --out dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel-${{ matrix.os }}
+          path: dist/*.whl
+  publish:
+    needs: wheels
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: wheel-*
+          merge-multiple: true
+          path: dist
+      - run: pip install twine==7.0.0
 
       - name: Check distribution metadata
         run: twine check dist/*
@@ -74,11 +97,6 @@ jobs:
           ref: ${{ env.RELEASE_TAG }}
           fetch-depth: 0
 
-      - name: Set up Python
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
-        with:
-          python-version: "3.12"
-
       - name: Render MCP Registry metadata
         run: |
           TAG="$RELEASE_TAG"
@@ -86,7 +104,7 @@ jobs:
             echo "Release tag $TAG must match vMAJOR.MINOR.PATCH" >&2
             exit 1
           fi
-          python scripts/render_server_json.py "${TAG#v}"
+          sed "s/__VERSION__/${TAG#v}/g" server.template.json > server.json
 
       - name: Install mcp-publisher
         env:
