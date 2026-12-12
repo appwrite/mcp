@@ -175,7 +175,8 @@ impl Server {
             "appwrite_call_tool" | "appwrite_call_write_tool" => state
                 .execute(account.as_ref(), name, a, params, ctx)
                 .await
-                .map(api::Execution::value),
+                .map(api::Execution::value)
+                .map_err(String::from),
             "appwrite_send_feedback" if state.http => {
                 state
                     .feedback(account.as_ref().ok_or(NO_PROJECT)?, a, ctx)

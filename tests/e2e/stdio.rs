@@ -17,7 +17,11 @@ struct Session {
 }
 
 impl Session {
-    async fn start(mut cmd: Command) -> Self {
+    async fn start(cmd: Command) -> Self {
+        Self::start_with_capabilities(cmd, json!({})).await
+    }
+
+    async fn start_with_capabilities(mut cmd: Command, capabilities: V) -> Self {
         let mut child = cmd
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -33,7 +37,7 @@ impl Session {
             .request(
                 "initialize",
                 json!({
-                    "protocolVersion":"2025-11-25","capabilities":{},
+                    "protocolVersion":"2025-11-25","capabilities":capabilities,
                     "clientInfo":{"name":"e2e","version":"1"}
                 }),
             )
@@ -279,8 +283,8 @@ async fn zero_expiry_claim_and_confirmed_removal() {
     Mock::given(path("/v1/zero/example"))
         .and(wiremock::matchers::query_param("secret", "fixture"))
         .respond_with(ok(json!({"status":"active"})))
-        .up_to_n_times(1)
-        .expect(1)
+        .up_to_n_times(2)
+        .expect(2)
         .mount(&api)
         .await;
     Mock::given(path("/v1/zero/example"))
@@ -289,32 +293,84 @@ async fn zero_expiry_claim_and_confirmed_removal() {
         .expect(1)
         .mount(&api)
         .await;
-    Mock::given(path("/v1/storage/buckets"))
-        .and(wiremock::matchers::header("x-appwrite-project", "demo"))
-        .respond_with(move |_: &Request| {
-            let kind = *current.lock().unwrap();
-            let code = if kind == "general_unknown" { 500 } else { 401 };
-            ResponseTemplate::new(code)
-                .set_body_json(json!({"code":code,"type":kind,"message":"request failed"}))
-        })
-        .expect(5)
+    let failure = move |_: &Request| {
+        let kind = *current.lock().unwrap();
+        let code = if kind == "general_unknown" { 500 } else { 401 };
+        ResponseTemplate::new(code)
+            .set_body_json(json!({"code":code,"type":kind,"message":"request failed"}))
+    };
+    for (route, count) in [
+        ("/v1/storage/buckets", 6),
+        ("/v1/storage/buckets/album/files/image/download", 3),
+        ("/v1/storage/buckets/album/files/image/preview", 2),
+    ] {
+        Mock::given(path(route))
+            .and(wiremock::matchers::header("x-appwrite-project", "demo"))
+            .respond_with(failure.clone())
+            .expect(count)
+            .mount(&api)
+            .await;
+    }
+    Mock::given(path("/v1/storage/buckets/album"))
+        .respond_with(ok(
+            json!({"$id":"album","name":"Photos","transformations":true}),
+        ))
         .mount(&api)
         .await;
-    let mut session = Session::start(cmd).await;
+    let image = json!({"$id":"image","name":"photo.webp","mimeType":"image/webp"});
+    let slow = json!({"$id":"slow","name":"slow.webp","mimeType":"image/webp"});
+    // The first view must return recovery guidance without waiting for its other preview.
+    Mock::given(path("/v1/storage/buckets/album/files"))
+        .respond_with(ok(json!({"total":2,"files":[slow, image]})))
+        .up_to_n_times(1)
+        .mount(&api)
+        .await;
+    Mock::given(path("/v1/storage/buckets/album/files/slow/preview"))
+        .respond_with(ResponseTemplate::new(404).set_delay(Duration::from_secs(30)))
+        .mount(&api)
+        .await;
+    Mock::given(path("/v1/storage/buckets/album/files"))
+        .respond_with(ok(json!({"total":1,"files":[image]})))
+        .mount(&api)
+        .await;
+    let caps = json!({"extensions":{"io.modelcontextprotocol/ui":{}}});
+    let mut session = Session::start_with_capabilities(cmd, caps).await;
     assert_ne!(
         session.call("create_zero_project", json!({})).await["isError"],
         true
     );
-    assert!(
-        session
-            .buckets_error()
-            .await
-            .contains("appwrite_extend_zero_project")
-    );
+    let download = json!({"tool_name":"storage_get_file_download","arguments":{"bucket_id":"album","file_id":"image"}});
+    let view = json!({"view":"files","bucket_id":"album","thumbnails":true});
+    let guidance = session.buckets_error().await;
+    assert!(guidance.contains("appwrite_extend_zero_project"));
+    let write = json!({"tool_name":"storage_create_bucket","confirm_write":true,
+        "reason":"Exercise local fixture","arguments":{"bucket_id":"example","name":"Example"}});
+    for (name, args) in [
+        ("call_tool", download.clone()),
+        ("call_write_tool", write),
+        ("show", view.clone()),
+    ] {
+        let result = session.call(name, args).await;
+        assert_eq!(result["isError"], true, "{result}");
+        assert_eq!(text(&result), guidance, "{name}");
+    }
+    *error.lock().unwrap() = "file_not_found";
+    let files = session.call("show", view).await;
+    assert_ne!(files["isError"], true, "{files}");
+    let file = &files["structuredContent"]["files"][0];
+    assert_eq!(file["id"], "image");
+    assert_eq!(file.get("thumbnail"), Some(&V::Null));
     *error.lock().unwrap() = "zero_expired";
     assert!(session.buckets_error().await.contains("claimLink"));
     *error.lock().unwrap() = "general_unknown";
-    assert!(!session.buckets_error().await.contains("claimed or deleted"));
+    let sdk_error = session.buckets_error().await;
+    let ordinary = session.call("call_tool", download.clone()).await;
+    assert_eq!(text(&ordinary), sdk_error);
+    assert_eq!(ordinary["isError"], true);
+    assert_eq!(
+        text(&ordinary),
+        "Appwrite request failed (code=500, type=general_unknown): request failed"
+    );
     *error.lock().unwrap() = "project_not_found";
     assert!(
         session
@@ -333,11 +389,10 @@ async fn zero_expiry_claim_and_confirmed_removal() {
         true
     );
     *error.lock().unwrap() = "zero_expired";
-    assert!(
-        session
-            .buckets_error()
-            .await
-            .contains("cannot be extended again")
-    );
+    let claim = session.buckets_error().await;
+    assert!(claim.contains("cannot be extended again"));
+    let result = session.call("call_tool", download).await;
+    assert_eq!(result["isError"], true);
+    assert_eq!(text(&result), claim);
     session.finish().await;
 }

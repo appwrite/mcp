@@ -225,28 +225,69 @@ impl Account {
         Ok(acc)
     }
 }
-pub async fn send(r: RequestBuilder) -> Result<reqwest::Response, String> {
-    let resp = r
-        .send()
-        .await
-        .map_err(|_| "Appwrite request failed: connection error")?;
+// Keep Appwrite failures structured until the operator has checked Zero.
+struct Failure {
+    code: u16,
+    kind: Option<String>,
+    message: String,
+}
+
+impl From<appwrite_console::AppwriteError> for Failure {
+    fn from(error: appwrite_console::AppwriteError) -> Self {
+        Self {
+            code: error.code,
+            kind: error.error_type,
+            message: if error.code == 0 {
+                "connection or response error".into()
+            } else {
+                error.message
+            },
+        }
+    }
+}
+
+impl Failure {
+    fn format(self) -> String {
+        if self.code == 0 {
+            return format!("Appwrite request failed: {}", self.message);
+        }
+        let kind = self.kind.map(|t| format!(", type={t}")).unwrap_or_default();
+        let message = self
+            .message
+            .replace('\n', " ")
+            .chars()
+            .take(500)
+            .collect::<String>();
+        format!(
+            "Appwrite request failed (code={}{kind}): {message}",
+            self.code
+        )
+    }
+}
+
+async fn checked_send(r: RequestBuilder) -> Result<reqwest::Response, Failure> {
+    let resp = r.send().await.map_err(|_| Failure {
+        code: 0,
+        kind: None,
+        message: "connection error".into(),
+    })?;
     let status = resp.status();
     if status.is_success() {
         return Ok(resp);
     }
     let data = resp.json::<V>().await.unwrap_or_default();
-    let mut detail = format!("code={}", status.as_u16());
-    if let Some(kind) = data["type"].as_str() {
-        detail.push_str(&format!(", type={kind}"));
-    }
-    let message = data["message"]
-        .as_str()
-        .unwrap_or("Request failed")
-        .replace('\n', " ");
-    Err(format!(
-        "Appwrite request failed ({detail}): {}",
-        message.chars().take(500).collect::<String>()
-    ))
+    Err(Failure {
+        code: status.as_u16(),
+        kind: data["type"].as_str().map(str::to_owned),
+        message: data["message"]
+            .as_str()
+            .unwrap_or("Request failed")
+            .to_owned(),
+    })
+}
+
+pub async fn send(r: RequestBuilder) -> Result<reqwest::Response, String> {
+    checked_send(r).await.map_err(Failure::format)
 }
 pub async fn json_response(r: RequestBuilder) -> Response {
     let resp = send(r).await?;
@@ -398,7 +439,46 @@ impl Execution {
         }
     }
 }
+pub enum OperatorError {
+    Ordinary(String),
+    ZeroRecovery(String),
+}
+
+impl From<String> for OperatorError {
+    fn from(message: String) -> Self {
+        Self::Ordinary(message)
+    }
+}
+
+impl From<&str> for OperatorError {
+    fn from(message: &str) -> Self {
+        Self::Ordinary(message.into())
+    }
+}
+
+impl From<OperatorError> for String {
+    fn from(error: OperatorError) -> Self {
+        match error {
+            OperatorError::Ordinary(message) | OperatorError::ZeroRecovery(message) => message,
+        }
+    }
+}
+
 impl State {
+    async fn operator_error(&self, account: &Account, failure: Failure) -> OperatorError {
+        if let Some(lock) = &self.zero
+            && let Some(kind) = failure.kind.as_deref()
+            && let Some(message) = lock
+                .lock()
+                .await
+                .explain(self, account, failure.code, kind)
+                .await
+        {
+            return OperatorError::ZeroRecovery(message);
+        }
+        OperatorError::Ordinary(failure.format())
+    }
+
     pub async fn validate(&self) -> Result<(), String> {
         for path in [
             "/tablesdb",
@@ -428,7 +508,7 @@ impl State {
         a: &V,
         params: &V,
         ctx: &Ctx,
-    ) -> Result<Execution, String> {
+    ) -> Result<Execution, OperatorError> {
         let name = string(arg(a, "tool_name"));
         if name.is_empty() {
             return Err("tool_name is required.".into());
@@ -444,13 +524,14 @@ impl State {
             return Err(format!(
                 "Tool {name} is {}. Call it through {through}.",
                 r.classification
-            ));
+            )
+            .into());
         }
         if write && arg(a, "confirm_write") != true {
             return Err(format!(
                 "Tool {name} is {}. Re-run appwrite_call_write_tool with confirm_write=true if you intend to mutate Appwrite state.",
                 r.classification
-            ));
+            ).into());
         }
         let why = if write { reason(a, r)? } else { "" };
         let project = string(arg(a, "project_id"));
@@ -498,15 +579,13 @@ impl State {
                     let article = if scope == "project" { "a" } else { "an" };
                     return Err(format!(
                         "Tool {name} requires {scope}_id. Use appwrite_get_context to select {article} {scope}, then retry with that {scope} ID."
-                    ));
+                    ).into());
                 }
             }
         }
         let values = prepare(r, &raw)?;
-        let acc = account
-            .ok_or(NO_PROJECT)?
-            .target(self, project, org, environment)
-            .await?;
+        let account = account.ok_or(NO_PROJECT)?;
+        let acc = account.target(self, project, org, environment).await?;
         let mut path = r.path.clone();
         for (token, key) in &r.paths {
             let value = if key == "$project" {
@@ -536,14 +615,15 @@ impl State {
                     query.push((key.clone(), scalar(value)))
                 }
             }
-            return self
-                .binary(
-                    name,
-                    send(acc.request(self, method, &path).query(&query)).await?,
-                    public == "appwrite_show",
-                )
-                .await
-                .map(Execution::Protocol);
+            let response = match checked_send(acc.request(self, method, &path).query(&query)).await
+            {
+                Ok(response) => response,
+                Err(failure) => return Err(self.operator_error(account, failure).await),
+            };
+            let result = self
+                .binary(name, response, public == "appwrite_show")
+                .await?;
+            return Ok(Execution::Protocol(result));
         }
         let sdk = self.sdk_for(&acc.endpoint).await;
         let mut headers = std::collections::HashMap::<String, String>::new();
@@ -600,38 +680,7 @@ impl State {
         };
         let payload = match payload {
             Ok(data) => data,
-            Err(e) => {
-                if let Some(lock) = &self.zero
-                    && let Some(message) = lock
-                        .lock()
-                        .await
-                        .explain(
-                            self,
-                            account.ok_or(NO_PROJECT)?,
-                            e.code,
-                            e.error_type.as_deref().unwrap_or_default(),
-                        )
-                        .await
-                {
-                    return Err(message);
-                }
-                if e.code == 0 {
-                    return Err("Appwrite request failed: connection or response error".into());
-                }
-                let kind = e
-                    .error_type
-                    .map(|t| format!(", type={t}"))
-                    .unwrap_or_default();
-                return Err(format!(
-                    "Appwrite request failed (code={}{kind}): {}",
-                    e.code,
-                    e.message
-                        .replace('\n', " ")
-                        .chars()
-                        .take(500)
-                        .collect::<String>()
-                ));
-            }
+            Err(error) => return Err(self.operator_error(account, error.into()).await),
         };
         // A successful HTTP exchange must stay successful even on SDK drift.
         // Borrow for conversion so the original response is available on error.

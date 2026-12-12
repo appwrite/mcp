@@ -66,7 +66,7 @@ struct View<'a> {
     ctx: &'a Ctx,
 }
 impl View<'_> {
-    async fn read(&self, tool: &str, arguments: V) -> Response {
+    async fn read(&self, tool: &str, arguments: V) -> Result<V, api::OperatorError> {
         let args = json!({"tool_name":tool,"project_id":arg(self.args,"project_id"),"environment_id":arg(self.args,"environment_id"),"arguments":arguments});
         self.state
             .execute(
@@ -79,10 +79,10 @@ impl View<'_> {
             .await
             .map(api::Execution::value)
     }
-    async fn previews(&self, data: &mut V) {
+    async fn previews(&self, data: &mut V) -> Result<(), String> {
         use futures_util::{StreamExt, stream};
         if data["thumbnails"] != true || data["bucket"]["transformations"] == false {
-            return;
+            return Ok(());
         }
         let bucket = string(&data["bucketId"]).to_owned();
         let wanted = items(&data["files"])
@@ -114,7 +114,11 @@ impl View<'_> {
             async move{(index,self.read("storage_get_file_preview",args).await)}
         }).buffer_unordered(8);
         while let Some((index, result)) = previews.next().await {
-            let Ok(response) = result else { continue };
+            let response = match result {
+                Ok(response) => response,
+                Err(api::OperatorError::Ordinary(_)) => continue,
+                Err(api::OperatorError::ZeroRecovery(message)) => return Err(message),
+            };
             let image = &response["content"][0];
             if image["type"] != "image" {
                 continue;
@@ -130,6 +134,7 @@ impl View<'_> {
                 data["file"]["preview"] = uri
             }
         }
+        Ok(())
     }
     async fn deployment(&self) -> Response {
         let a = self.args;
@@ -298,7 +303,7 @@ impl View<'_> {
                 .collect::<Vec<_>>()
         );
         if view == "files" {
-            self.previews(&mut data).await;
+            self.previews(&mut data).await?;
         }
         if view == "executions" {
             data["running"] = json!(
