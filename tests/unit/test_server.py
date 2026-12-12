@@ -433,6 +433,8 @@ class ServerHelperTests(unittest.TestCase):
             patch.object(server_module, "register_services", return_value=Mock()),
             patch.object(server_module, "validate_services"),
             patch.object(server_module, "build_operator", return_value=Mock()),
+            # This test intercepts the Python SDK transport specifically.
+            patch.dict(os.environ, MCP_RUST="0"),
             patch.object(server_module.Server, "run", capture_run),
             patch("mcp.server.stdio.stdio_server", fake_stdio_server),
         ):
@@ -2269,7 +2271,7 @@ def _in_minutes(minutes: float) -> str:
 
 
 class ZeroModeTests(unittest.TestCase):
-    """Credential-less stdio: ``run_stdio`` with neither APPWRITE_PROJECT_ID nor
+    """Credential-less stdio: ``build_stdio_server`` with neither APPWRITE_PROJECT_ID nor
     APPWRITE_API_KEY, against a local Appwrite that serves ``/v1/zero`` and the
     API of the project it hands out under a different path."""
 
@@ -2381,21 +2383,6 @@ class ZeroModeTests(unittest.TestCase):
         )
 
     def _start_stdio(self, endpoint):
-        operators = []
-        real_build_operator = server_module.build_operator
-
-        def spy_build_operator(*args, **kwargs):
-            operator = real_build_operator(*args, **kwargs)
-            operators.append(operator)
-            return operator
-
-        async def skip_run(*args, **kwargs):
-            return None
-
-        @contextlib.asynccontextmanager
-        async def fake_stdio_server():
-            yield (Mock(), Mock())
-
         environment = {
             key: value
             for key, value in os.environ.items()
@@ -2405,13 +2392,9 @@ class ZeroModeTests(unittest.TestCase):
         with (
             patch.dict(os.environ, environment, clear=True),
             patch.object(server_module, "load_environment"),
-            patch.object(server_module, "build_operator", spy_build_operator),
-            patch.object(server_module.Server, "run", skip_run),
-            patch("mcp.server.stdio.stdio_server", fake_stdio_server),
             patch("sys.stderr", new_callable=io.StringIO),
         ):
-            asyncio.run(server_module.run_stdio())
-        (operator,) = operators
+            _, operator = server_module.build_stdio_server()
         return operator
 
     def test_create_points_later_tool_calls_at_the_zero_project(self):

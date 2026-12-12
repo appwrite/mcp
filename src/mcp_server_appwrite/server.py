@@ -2000,8 +2000,8 @@ def build_catalog_tools_manager() -> ToolManager:
     return register_services(build_introspection_client(), profile=OAUTH_PROFILE)
 
 
-async def run_stdio(legacy_flags: Sequence[str] = ()) -> None:
-    """Serve a local stdio MCP using APPWRITE_* API-key configuration, or in
+def build_stdio_server(legacy_flags: Sequence[str] = ()) -> tuple[Server, Operator]:
+    """Build a local stdio MCP using APPWRITE_* API-key configuration, or in
     Zero mode (see ``zero.py``) when no project or API key is configured."""
     notice = legacy.notice(legacy_flags)
     _log_startup("Loading Appwrite configuration")
@@ -2029,6 +2029,19 @@ async def run_stdio(legacy_flags: Sequence[str] = ()) -> None:
     _log_startup("Building Appwrite operator surface")
     operator = build_operator(tools_manager, client=client, notice=notice, zero=zero)
     server = build_mcp_server(operator, transport="stdio", notice=notice)
+
+    return server, operator
+
+
+async def run_stdio(legacy_flags: Sequence[str] = ()) -> None:
+    """Serve the same configured operator on either stdio runtime."""
+    server, operator = build_stdio_server(legacy_flags)
+    if os.getenv("MCP_RUST") == "1":
+        from .native import serve_stdio
+
+        _log_startup("MCP transport: stdio (rmcp)")
+        await serve_stdio(server, operator)
+        return
 
     async with mcp.server.stdio.stdio_server() as (read_stream, write_stream):
         _log_startup("MCP transport: stdio")

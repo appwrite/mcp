@@ -77,6 +77,7 @@ class StdioTest(unittest.TestCase):
             if not name.startswith(("APPWRITE_", "MCP_", "OPENAI_", "OTEL_"))
         }
         environment |= {
+            "MCP_RUST": os.getenv("MCP_RUST", "0"),
             "APPWRITE_ENDPOINT": self.cloud.endpoint,
             "APPWRITE_PROJECT_ID": PROJECT,
             "APPWRITE_API_KEY": KEY,

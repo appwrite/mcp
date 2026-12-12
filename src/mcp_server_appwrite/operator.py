@@ -14,7 +14,7 @@ from uuid import uuid4
 import mcp.types as types
 from mcp.server.lowlevel.helper_types import ReadResourceContents
 
-from . import charts, telemetry
+from . import charts, native, telemetry
 from .apps import resource as view_resource
 from .apps.views import Views
 from .constants import (
@@ -188,7 +188,25 @@ class Operator:
         self._feedback = feedback
         self._result_store = ResultStore()
         self._catalog = self._build_catalog()
-        self._search_index = _SearchIndex(self._catalog)
+        runtime = native.runtime()
+        self._native_index = (
+            runtime.Catalog(
+                [
+                    (
+                        e.tool_name.lower(),
+                        _normalize_token(e.service_name),
+                        e.action_verb,
+                        e.mutating,
+                        e.required,
+                        _catalog_tokens(e),
+                    )
+                    for e in self._catalog
+                ]
+            )
+            if runtime
+            else None
+        )
+        self._search_index = None if runtime else _SearchIndex(self._catalog)
         self._cached_catalog_json = self._catalog_json()
         self._catalog_map = {entry.tool_name: entry for entry in self._catalog}
         self._public_tools = self._build_public_tools()
@@ -875,6 +893,27 @@ class Operator:
         ranked: list[SearchResult] = []
 
         query_intent = _infer_query_intent(query_tokens)
+        if self._native_index is not None:
+            rows = self._native_index.rank(
+                query_lower,
+                query_tokens,
+                query_intent or "",
+                service_hint_set,
+                set(argument_hints or {}),
+                include_mutating,
+                limit,
+            )
+            return [
+                SearchResult(
+                    entry=self._catalog[i],
+                    missing_required=_get_missing_required(
+                        self._catalog[i], argument_hints
+                    ),
+                    score=score,
+                )
+                for i, score in rows
+            ]
+        assert self._search_index is not None
         scores = self._search_index.scores(query_tokens)
         for index, entry in enumerate(self._catalog):
             if not include_mutating and entry.mutating:
@@ -1235,6 +1274,19 @@ def _format_params_block(entry: CatalogEntry) -> str:
     return "\n".join(lines)
 
 
+def _catalog_tokens(entry: CatalogEntry) -> list[str]:
+    return _tokenize(
+        " ".join(
+            (
+                entry.tool_name,
+                entry.description,
+                entry.service_name,
+                entry.resource_name,
+            )
+        )
+    )
+
+
 class _SearchIndex:
     """Group catalog tokens by the prefix required for an inflection.
 
@@ -1246,15 +1298,7 @@ class _SearchIndex:
     def __init__(self, catalog: list[CatalogEntry]) -> None:
         self._groups: dict[str, dict[str, list[int]]] = {}
         for index, entry in enumerate(catalog):
-            text = " ".join(
-                (
-                    entry.tool_name,
-                    entry.description,
-                    entry.service_name,
-                    entry.resource_name,
-                )
-            )
-            for token in _tokenize(text):
+            for token in _catalog_tokens(entry):
                 group = self._groups.setdefault(
                     token[:_MIN_INFLECTION_TOKEN_LENGTH], {}
                 )

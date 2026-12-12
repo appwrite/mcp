@@ -159,6 +159,7 @@ def run():
 
     env = dict(
         PATH=os.environ["PATH"],
+        MCP_RUST="1" if args.native else "0",
         APPWRITE_ENDPOINT=fixture(),
         APPWRITE_PROJECT_ID="bench",
         APPWRITE_API_KEY="fixture",
@@ -326,9 +327,13 @@ def run():
                             "rust"
                             if args.rust
                             else (
-                                "baseline"
-                                if args.baseline
-                                else "optimized" if args.optimized else "final"
+                                "native"
+                                if args.native
+                                else (
+                                    "baseline"
+                                    if args.baseline
+                                    else "optimized" if args.optimized else "final"
+                                )
                             )
                         ),
                         workers=args.workers,
@@ -384,6 +389,9 @@ if __name__ == "__main__":
         help="only the operations covered by the rmcp slice",
     )
     parser.add_argument("--rust", action="store_true")
+    sources.add_argument(
+        "--native", action="store_true", help="Run the integrated Rust runtime"
+    )
     parser.add_argument("--phases", action="store_true")
     parser.add_argument("--flame")
     parser.add_argument("--case", default="mixed")
@@ -392,6 +400,8 @@ if __name__ == "__main__":
     parser.add_argument("--rate", type=float, default=0)
     parser.add_argument("--delay", type=float, default=0)
     args = parser.parse_args()
+    if args.native and args.rust:
+        parser.error("--rust is the isolated slice, use --native alone")
     args.source = args.baseline or args.optimized
     if args.count < 1 or args.workers < 1 or args.rate < 0 or args.delay < 0:
         parser.error("positive count and workers, nonnegative rate and delay required")

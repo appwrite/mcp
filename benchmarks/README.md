@@ -1,5 +1,7 @@
 # Appwrite MCP performance study · 12 December 2026
 
+[The integrated Rust runtime](../rust/README.md) is now available for opt-in testing. It uses rmcp for stdio and Rust catalog ranking for both transports.
+
 **Decision after staging and Rust trials** — retain Python with indexed search, bounded context reads and pooled SDK GETs. [Read the follow-up with Rust and staging measurements](rmcp/README.md). Live median read latency was 187 ms originally, 96 ms with the final Python changes and 97 ms in the Rust slice. The Rust slice delivered 2.26× the final Python throughput on the isolated HTTP subset.
 
 The initial study below compares the original commit to the **first Python optimization** (`8301fb8`). Its speedups are loopback measurements. No production changes or production load tests were made.
