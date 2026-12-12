@@ -91,6 +91,7 @@ from .feedback import Feedback
 from .headers import environment, scoped, set_environment
 from .instructions import build_instructions, load_description
 from .operator import Operator, ToolOutput, _parse_tool_name
+from .read_client import ReadClient
 from .redaction import note, redact, redact_payload
 from .service import Service
 from .tool_manager import ToolManager
@@ -245,7 +246,7 @@ def _configure_mcp_client_headers(client: Client) -> Client:
 
 def build_client(config: AppwriteConfig | None = None) -> Client:
     config = config or load_appwrite_config()
-    client = Client()
+    client = ReadClient()
     client.set_endpoint(config.endpoint)
     client.set_project(config.project_id)
     client.set_key(config.api_key)
@@ -289,7 +290,7 @@ def build_client_for_request(
 
     ``environment_id`` acts in one of ``target_project``'s environments: it is
     sent as ``X-Appwrite-Environment`` next to the project's own ID."""
-    client = Client()
+    client = ReadClient()
     client.set_endpoint(endpoint or os.getenv("APPWRITE_ENDPOINT", DEFAULT_ENDPOINT))
     client.set_project(target_project or project_id)
     client.set_bearer(bearer_token)

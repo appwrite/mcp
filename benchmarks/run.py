@@ -169,6 +169,10 @@ def run():
         PYTHON_DOTENV_DISABLED="1",
     )
     cmd = [sys.executable, __file__, "--child", *sys.argv[1:]]
+    if args.source:
+        env["PYTHONPATH"] = str(args.source.resolve())
+    if args.rust:
+        cmd = [ROOT / "benchmarks/rmcp/target/release/appwrite-perf-slice", "http"]
     if args.flame:
         cmd = [
             "py-spy",
@@ -250,6 +254,8 @@ def run():
                 "search",
                 "invalid",
             ]
+            if args.subset:
+                cases.remove("context")
             if not args.no_docs:
                 cases.append("docs")
             if args.replay:
@@ -267,6 +273,8 @@ def run():
                 + ["context"] * 2
                 + ["docs"] * 2
             )
+            if args.subset:
+                mix = [n for n in mix if n not in ("docs", "context")]
             names = (
                 random.Random(42).choices(mix, k=args.count)
                 if args.case == "mixed"
@@ -314,6 +322,15 @@ def run():
                 json.dumps(
                     dict(
                         case=args.case,
+                        build=(
+                            "rust"
+                            if args.rust
+                            else (
+                                "baseline"
+                                if args.baseline
+                                else "optimized" if args.optimized else "final"
+                            )
+                        ),
                         workers=args.workers,
                         rate=args.rate,
                         delay=args.delay,
@@ -356,6 +373,17 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     for flag in ["child", "stdio", "no-docs", "alloc", "replay", "warm-region"]:
         parser.add_argument("--" + flag, action="store_true")
+    sources = parser.add_mutually_exclusive_group()
+    sources.add_argument("--baseline", type=Path, help="original Python src directory")
+    sources.add_argument(
+        "--optimized", type=Path, help="first optimized Python src directory"
+    )
+    parser.add_argument(
+        "--subset",
+        action="store_true",
+        help="only the operations covered by the rmcp slice",
+    )
+    parser.add_argument("--rust", action="store_true")
     parser.add_argument("--phases", action="store_true")
     parser.add_argument("--flame")
     parser.add_argument("--case", default="mixed")
@@ -364,13 +392,30 @@ if __name__ == "__main__":
     parser.add_argument("--rate", type=float, default=0)
     parser.add_argument("--delay", type=float, default=0)
     args = parser.parse_args()
+    args.source = args.baseline or args.optimized
     if args.count < 1 or args.workers < 1 or args.rate < 0 or args.delay < 0:
         parser.error("positive count and workers, nonnegative rate and delay required")
     if args.stdio and args.case == "initialize" and not args.replay:
         parser.error("stdio initializes once per process")
     if args.stdio and (args.workers != 1 or args.alloc):
         parser.error("stdio requires one worker and no allocation tracing")
-    if args.no_docs and args.case in ("mixed", "docs") and not args.replay:
+    if args.source and not (args.source / "mcp_server_appwrite/server.py").is_file():
+        parser.error("expected a baseline src directory")
+    if args.rust and (args.source or args.phases or args.flame or args.alloc):
+        parser.error("incompatible with --rust")
+    if args.rust:
+        args.subset = True
+    if args.subset:
+        if args.stdio or args.case in ("docs", "context"):
+            parser.error("unsupported by rmcp HTTP subset")
+        args.warm_region = True
+        args.no_docs = True
+    if (
+        not args.subset
+        and args.no_docs
+        and args.case in ("mixed", "docs")
+        and not args.replay
+    ):
         parser.error("choose a non-docs case")
     if args.phases and (args.stdio or args.flame):
         parser.error("run phase timings separately over HTTP")

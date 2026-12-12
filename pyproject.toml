@@ -18,6 +18,7 @@ dependencies = [
     "mcp-event-subscriptions>=0.1.0a2,<0.2",
     "pyjwt[crypto]>=2.9.0",
     "redis>=6.0,<9",
+    "requests>=2.34.2,<3",
     "numpy>=2.0",
     "openai>=1.40",
     "opentelemetry-api>=1.28",

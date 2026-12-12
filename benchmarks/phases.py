@@ -46,7 +46,7 @@ def instrument():
             Operator,
             ["_search_catalog", "execute_public_tool", "_preview_or_store_result"],
         ),
-        (Client, ["call"]),
+        (getattr(server, "ReadClient", Client), ["call"]),
         (Service, ["_parse_response"]),
         (telemetry, ["record_message", "tool_call_started", "record_tool_call"]),
     ]:

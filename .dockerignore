@@ -10,3 +10,5 @@ __pycache__
 deploy
 images
 tests
+
+benchmarks

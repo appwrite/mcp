@@ -1,6 +1,8 @@
 # Appwrite MCP performance study · 12 December 2026
 
-Keep Python. A catalog index and bounded overlap of independent reads address two measured costs while keeping the generated Console SDK and both MCP transports. Skip decompressing the docs artifact when there is no embedder. The optimized Python build is the final candidate. All improvements below are **fixture measurements**. No production changes or production load tests were made.
+**Decision after staging and Rust trials** — retain Python with indexed search, bounded context reads and pooled SDK GETs. [Read the follow-up with Rust and staging measurements](rmcp/README.md). Live median read latency was 187 ms originally, 96 ms with the final Python changes and 97 ms in the Rust slice. The Rust slice delivered 2.26× the final Python throughput on the isolated HTTP subset.
+
+The initial study below compares the original commit to the **first Python optimization** (`8301fb8`). Its speedups are loopback measurements. No production changes or production load tests were made.
 
 ## Measurements
 
@@ -36,9 +38,9 @@ For a removable fraction f, the Amdahl limit is 1/(1−f). For the 2.44 ms isola
 |---|---|
 | Optimized Python | Measured above. Preserves generated schemas, transports, Python SDK updates, docs artifact and deployment pipeline. |
 | Native ranking extension | At most the residual ranking gain above. Adds native wheel/ABI builds and parity maintenance for a small slice. No residual compute hotspot justified that cost. |
-| Full rmcp/Tokio port | Reviewed [rmcp 3.13.0 source](https://github.com/modelcontextprotocol/rust-sdk/tree/0bc8613/crates/rmcp/src), including model.rs, handler/server.rs, service.rs and transport/streamable_http_server/tower.rs. Supports 2026-07-28, InputRequiredResult, stateless HTTP, stdio, cancellation tokens and custom request hooks with dedicated protocol tests. These are credible building blocks. Console SDK introspection, auth and region policy, redaction, NumPy index parity, Apps, signed Events delivery and OTLP compatibility still need implementations and release validation. No evidence a language change fixes downstream waits. Rust startup, RSS, tails and throughput remain unmeasured. |
+| Full rmcp/Tokio port | Reviewed [rmcp 3.13.0 source](https://github.com/modelcontextprotocol/rust-sdk/tree/0bc8613/crates/rmcp/src), including model.rs, handler/server.rs, service.rs and transport/streamable_http_server/tower.rs. Supports 2026-07-28, InputRequiredResult, stateless HTTP, stdio, cancellation tokens and custom request hooks with dedicated protocol tests. These are credible building blocks. Console SDK introspection, auth and region policy, redaction, NumPy index parity, Apps, signed Events delivery and OTLP compatibility still need implementations and release validation. No evidence a language change fixes downstream waits. The follow-up measures startup, RSS, tails and throughput for the implemented slice. |
 
-No Rust slice was justified after profiling the optimized implementation. Infrastructure savings depend on deployment size and request mix.
+Infrastructure savings depend on deployment size and request mix.
 
 ## Saturation, correctness and reproduction
 
@@ -50,7 +52,7 @@ Seed 42 samples 40% tools/list, 14% resources/list, 24% large reads (80 buckets)
 
 The original and candidate each replayed 15 results per transport, including discovery, successful calls, refusal of a write on the read surface, search variants and stdio resource retrieval. All 30 matched after normalizing fixture ports and generated resource UUIDs. The existing suites exercise auth, cancellation notification acknowledgement, headers, writes, redaction, event streams and Apps. New coverage blocks a service probe while another completes and a concurrent request uses a different environment, checks partial failures and ordering, verifies subsecond bounds and confirms disabled docs leave vectors unloaded. This is sampled equivalence, not proof for every operation. Unit 326 passed, e2e 69 passed, integration 10 passed and 14 skipped. Ruff, Black, Pyright and Docker build passed.
 
-Run in Bash from the candidate repository. The archive approach uses one installed version for both replays so that build metadata matches. The measured remote run used the same detached checkout before and after applying the source patch.
+Run in Bash from the candidate repository. The current checkout runs the final implementation. To reproduce this first study exactly, also extract 8301fb8 and use its source for the after run as described in the follow-up. The archive approach uses one installed version for both replays so that build metadata matches. The measured remote run used the same detached checkout before and after applying the source patch.
 
 ```bash
 set -euo pipefail
