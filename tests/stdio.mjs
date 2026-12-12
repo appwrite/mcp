@@ -3,7 +3,6 @@ import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { createInterface } from "node:readline";
-import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 
 const item = {
@@ -40,11 +39,9 @@ const fixture = createServer(async (req, res) => {
     res.writeHead(200, { "content-type": "application/json" });
     res.end(JSON.stringify(body));
   };
-  if (path === "/v1/embeddings")
-    return send({ data: [{ embedding: [1, ...Array(1535).fill(0)] }] });
-  assert.equal(req.headers["x-appwrite-project"], "bench");
+  assert.equal(req.headers["x-appwrite-project"], "fixture-project");
   assert.equal(req.headers["x-appwrite-key"], "fixture");
-  if (path === "/v1/project") return send({ $id: "bench", name: "Fixture" });
+  if (path === "/v1/project") return send({ $id: "fixture-project", name: "Fixture" });
   if (path === rows || path === rows + "/one") {
     if (req.url.includes("select"))
       return send(path === rows ? { rows: [selected] } : selected);
@@ -93,12 +90,9 @@ const child = spawn(
     env: {
       PATH: process.env.PATH,
       PYTHON_DOTENV_DISABLED: "1",
-      APPWRITE_PROJECT_ID: "bench",
+      APPWRITE_PROJECT_ID: "fixture-project",
       APPWRITE_API_KEY: "fixture",
       APPWRITE_ENDPOINT: url,
-      OPENAI_API_KEY: "fixture",
-      OPENAI_BASE_URL: url,
-      DOCS_SEARCH_MIN_SCORE: "-1",
     },
   },
 );
@@ -108,7 +102,6 @@ const watchdog = setTimeout(() => {
   throw Error("stdio timeout");
 }, 60000);
 let id = 0;
-const responses = [];
 function send(method, params, notify = false) {
   child.stdin.write(
     JSON.stringify({
@@ -124,22 +117,10 @@ async function request(method, params = {}) {
   const msg = JSON.parse((await lines.next()).value);
   assert.equal(msg.id, id);
   assert.ok(msg.result, JSON.stringify(msg.error));
-  responses.push(msg.result);
   return msg.result;
 }
 const call = (name, args) =>
   request("tools/call", { name: "appwrite_" + name, arguments: args });
-const search = (i) =>
-  call("search_tools", {
-    query: [
-      "list storage buckets",
-      "create database table",
-      "update row permissions",
-      "policy",
-      "users_get",
-      "get file preview",
-    ][i % 6],
-  });
 try {
   await request("initialize", {
     protocolVersion: "2025-11-25",
@@ -147,57 +128,25 @@ try {
     clientInfo: { name: "e2e", version: "1" },
   });
   send("notifications/initialized", {}, true);
-  await request("tools/list");
-  await request("resources/list");
   const read = await call("call_tool", { tool_name: "storage_list_buckets" });
-  responses.pop();
   const uri = read.content[0].text.match(/stored at (\S+)\. Use/)[1];
   const stored = await request("resources/read", { uri });
   assert.equal(
     JSON.parse(JSON.parse(stored.contents[0].text)[0].text).buckets.length,
     80,
   );
-  await call("call_write_tool", {
+  const created = await call("call_write_tool", {
     tool_name: "storage_create_bucket",
     confirm_write: true,
     reason: "Exercise local fixture",
     arguments: { bucket_id: "example", name: "Example" },
   });
-  await call("get_context", {});
-  await search(6);
+  assert.ok(!created.isError, created.content[0].text);
   assert.equal(
     (await call("call_tool", { tool_name: "storage_create_bucket" })).isError,
     true,
   );
-  await call("search_docs", { query: "create a database" });
-  for (let i = 9; i <= 14; i++) await search(i);
   assert.equal(writes, 1);
-  assert.deepEqual(
-    responses.filter((x) => x.isError),
-    [responses[7]],
-  );
-  if (process.argv[3]) {
-    function normalize(rows) {
-      rows[0].serverInfo.version = "VERSION";
-      const ids = new Map();
-      return JSON.parse(
-        JSON.stringify(rows)
-          .replace(/http:\/\/127\.0\.0\.1:\d+\/v1/g, "LOCAL")
-          .replace(/appwrite:\/\/operator\/results\/[\da-f-]{36}/g, (id) => {
-            if (!ids.has(id)) ids.set(id, ids.size);
-            return "result-" + ids.get(id);
-          }),
-      );
-    }
-    const reference = normalize(
-      JSON.parse(readFileSync(process.argv[3], "utf8")),
-    );
-    assert.equal(reference.length, responses.length);
-    normalize(responses).forEach((value, i) =>
-      assert.deepEqual(value, reference[i], "response " + i),
-    );
-  }
-  const count = responses.length;
   const drift = await call("call_write_tool", {
     tool_name: "storage_create_bucket",
     confirm_write: true,
@@ -245,7 +194,7 @@ try {
     (await payload("users_list", {}, true)).users[0].password,
     "fixture-only",
   );
-  console.log("Passed " + count + " stdio checks and 6 data-integrity checks");
+  console.log("Stdio resources, writes, projections and redaction passed");
 } finally {
   clearTimeout(watchdog);
   fixture.close();

@@ -1,6 +1,4 @@
 // Local authorization server and Appwrite fixtures, with a new keypair per run.
-import { readFileSync } from "node:fs";
-import { execFileSync } from "node:child_process";
 import { spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:http";
 import { once } from "node:events";
@@ -15,8 +13,6 @@ import assert from "node:assert/strict";
 const { privateKey, publicKey } = generateKeyPairSync("rsa", {
   modulusLength: 2048,
 });
-const load = Number(process.env.BENCH_COUNT || 0);
-const delay = Number(process.env.FIXTURE_MS || 0);
 const host = "127.0.0.1";
 const listener = createServer();
 listener.listen(0, host);
@@ -104,7 +100,6 @@ const fixture = createServer(async (req, res) => {
         },
       ],
     });
-  if (delay) await sleep(delay);
   if (path === "/v1/embeddings")
     return send({ data: [{ embedding: [1, ...Array(1535).fill(0)] }] });
   if (path.startsWith("/v1/console/scopes/")) return send({ scopes: [] });
@@ -219,16 +214,14 @@ const endpoint = "http://" + host + ":" + fixture.address().port + "/v1";
 const issuer = endpoint + "/oauth2/console";
 const tokens = { a: token("a"), b: token("b") };
 const binary = process.argv[2] ?? "target/release/mcp-server-appwrite";
-const launched = performance.now();
 const child = spawn(
   binary,
   ["--transport", "http"],
   {
-    stdio: ["ignore", "ignore", load ? "ignore" : "inherit"],
+    stdio: ["ignore", "ignore", "inherit"],
     env: {
       ...flags,
       OPENBLAS_NUM_THREADS: "1",
-      MCP_RUST: "0",
       DOCS_SEARCH_MIN_SCORE: "-1",
       PATH: process.env.PATH,
       PYTHON_DOTENV_DISABLED: "1",
@@ -239,7 +232,7 @@ const child = spawn(
       HOST: host,
       PORT: String(port),
       OTEL_EXPORTER_OTLP_ENDPOINT: endpoint.slice(0, -3),
-      OTEL_METRIC_EXPORT_INTERVAL: load ? "60000" : "250",
+      OTEL_METRIC_EXPORT_INTERVAL: "250",
     },
   },
 );
@@ -294,7 +287,6 @@ try {
       break;
     await sleep(100);
   }
-  const startup = performance.now() - launched;
   if (events) {
     for (const keys of [undefined, "fixture:invalid"]) {
       const bad = spawnSync(binary, ["--transport", "http"], {
@@ -456,164 +448,77 @@ try {
     }),
   );
   assert.equal(reads, 16);
-  if (!load) {
-    const context = await call("tools/call", {
-      name: "appwrite_get_context",
-      arguments: {
-        project_id: "a",
-        environment_id: "qa-a",
-        service_detail: "samples",
-        sample_limit: 25,
-      },
-    });
-    const [project] = JSON.parse(context.content[0].text).projects;
-    assert.equal(project.name, "QA only");
-    assert.equal(project.environmentId, "qa-a");
-    assert.equal(project.environments[0].$id, "qa-a");
-    assert.equal(project.services.teams.items.length, 25);
-    const show = async (args) =>
-      (
-        await call("tools/call", {
-          name: "appwrite_show",
-          arguments: { project_id: "a", environment_id: "qa-a", ...args },
-        })
-      ).structuredContent;
-    const analytics = (args) =>
-      show({ view: "analytics", property_id: "web", ...args });
-    const overview = await analytics({ panel: "overview" });
-    assert.equal(overview.totals.visitors, 5);
-    assert.equal(overview.series.visitors.length, 7);
-    assert.equal(overview.series.visitors.at(-1), 5);
-    assert.equal(overview.change.visitors, 0);
-    const filtered = await analytics({
-      dimension: "entryPage",
-      filters: [{ attribute: "page", value: "/" }],
-    });
-    assert.equal(filtered.dimension, "page");
-    assert.equal(filtered.totals.visits, null);
-    assert.equal(filtered.totals.pageviews, 4);
-    const bots = await analytics({ panel: "agents" });
-    assert.equal(bots.split.bot.visitors, 5);
-    assert.equal(bots.agents.rows[0].share, 100);
-    const event = await analytics({ panel: "events" });
-    assert.equal(event.event, "purchase");
-    assert.equal(event.prop, "plan");
-    assert.equal(event.totals.events, 8);
-    const files = await show({
-      view: "files",
-      bucket_id: "album",
-      file_id: "image",
-      thumbnails: true,
-    });
-    assert.match(files.files[0].thumbnail, /^data:image\/webp;base64,/);
-    assert.equal(files.files[1].thumbnail, null);
-    assert.match(files.file.preview, /^data:image\/webp;base64,/);
-    console.log(
-      "Analytics, filters, thumbnails and partial preview failures passed",
-    );
-    console.log(
-      "Scoped project metadata, parent environments and 25 samples passed",
-    );
-  }
-  if (load) {
-    const ticks = Number(execFileSync("getconf", ["CLK_TCK"]));
-    const read = (name) =>
-      readFileSync("/proc/" + child.pid + "/" + name, "utf8");
-    function cpu() {
-      const data = read("stat").split(") ")[1].split(" ");
-      return ((Number(data[11]) + Number(data[12])) * 1000) / ticks;
-    }
-    const rss = () => Number(read("status").match(/VmRSS:\s+(\d+)/)[1]) / 1024;
-    const mix = (i) => {
-      const j = (i * 37) % 100;
-      if (j < 40) return call("tools/list");
-      if (j < 54) return call("resources/list");
-      if (j < 87)
-        return call("tools/call", {
-          name: "appwrite_call_tool",
-          arguments: {
-            tool_name: "storage_list_buckets",
-            project_id: "a",
-            environment_id: "qa-a",
-          },
-        });
-      if (j < 98)
-        return call("tools/call", {
-          name: "appwrite_search_tools",
-          arguments: { query: "list storage buckets" },
-        });
-      return call("tools/call", {
-        name: "appwrite_search_docs",
-        arguments: { query: "create a database" },
-      });
-    };
-    for (let i = 0; i < 100; i++) await mix(i);
-    for (const workers of (process.env.WORKERS || "1,4,16,32")
-      .split(",")
-      .map(Number)) {
-      const rate = Number(process.env.RATE || 0);
-      const sizes = [rss()];
-      const sample = setInterval(() => sizes.push(rss()), 50);
-      const startCpu = cpu(),
-        start = performance.now(),
-        latency = [];
-      let next = 0,
-        errors = 0;
-      async function worker() {
-        while (next < load) {
-          const i = next++;
-          const due = rate ? start + (i * 1000) / rate : performance.now();
-          if (due > performance.now()) await sleep(due - performance.now());
-          try {
-            await mix(i);
-            latency.push(performance.now() - due);
-          } catch (e) {
-            if (!errors) console.error(String(e).slice(0, 200));
-            errors++;
-          }
-        }
-      }
-      await Promise.all(Array.from({ length: workers }, worker));
-      const elapsed = performance.now() - start;
-      const time = cpu() - startCpu;
-      clearInterval(sample);
-      sizes.push(rss());
-      latency.sort((a, b) => a - b);
-      console.log(
-        JSON.stringify({
-          workers,
-          rate,
-          delay,
-          n: load,
-          errors,
-          trial: process.env.TRIAL,
-          build: process.env.BUILD,
-          startup_ms: startup,
-          rps: (latency.length * 1000) / elapsed,
-          cpu_ms: time / load,
-          rss_mib: [sizes[0], Math.max(...sizes), sizes.at(-1)],
-          ms: [0.5, 0.9, 0.95, 0.99].map(
-            (q) => latency[Math.ceil(q * latency.length) - 1],
-          ),
-        }),
-      );
-    }
-  } else {
-    for (let i = 0; i < 50 && !metrics.includes("mcp.tool.duration"); i++)
-      await sleep(100);
-    for (const key of [
-      "mcp.tool.duration",
-      "mcp.messages.received",
-      "mcp.tool.calls",
-      "client_id",
-      "tool_name",
-    ])
-      assert.ok(metrics.includes(key), "missing " + key);
-    assert.ok(!metrics.includes(tokens.a));
-    console.log(
-      "Hosted OAuth, docs, concurrent project headers and OTLP passed",
-    );
-  }
+  const context = await call("tools/call", {
+    name: "appwrite_get_context",
+    arguments: {
+      project_id: "a",
+      environment_id: "qa-a",
+      service_detail: "samples",
+      sample_limit: 25,
+    },
+  });
+  const [project] = JSON.parse(context.content[0].text).projects;
+  assert.equal(project.name, "QA only");
+  assert.equal(project.environmentId, "qa-a");
+  assert.equal(project.environments[0].$id, "qa-a");
+  assert.equal(project.services.teams.items.length, 25);
+  const show = async (args) =>
+    (
+      await call("tools/call", {
+        name: "appwrite_show",
+        arguments: { project_id: "a", environment_id: "qa-a", ...args },
+      })
+    ).structuredContent;
+  const analytics = (args) =>
+    show({ view: "analytics", property_id: "web", ...args });
+  const overview = await analytics({ panel: "overview" });
+  assert.equal(overview.totals.visitors, 5);
+  assert.equal(overview.series.visitors.length, 7);
+  assert.equal(overview.series.visitors.at(-1), 5);
+  assert.equal(overview.change.visitors, 0);
+  const filtered = await analytics({
+    dimension: "entryPage",
+    filters: [{ attribute: "page", value: "/" }],
+  });
+  assert.equal(filtered.dimension, "page");
+  assert.equal(filtered.totals.visits, null);
+  assert.equal(filtered.totals.pageviews, 4);
+  const bots = await analytics({ panel: "agents" });
+  assert.equal(bots.split.bot.visitors, 5);
+  assert.equal(bots.agents.rows[0].share, 100);
+  const event = await analytics({ panel: "events" });
+  assert.equal(event.event, "purchase");
+  assert.equal(event.prop, "plan");
+  assert.equal(event.totals.events, 8);
+  const files = await show({
+    view: "files",
+    bucket_id: "album",
+    file_id: "image",
+    thumbnails: true,
+  });
+  assert.match(files.files[0].thumbnail, /^data:image\/webp;base64,/);
+  assert.equal(files.files[1].thumbnail, null);
+  assert.match(files.file.preview, /^data:image\/webp;base64,/);
+  console.log(
+    "Analytics, filters, thumbnails and partial preview failures passed",
+  );
+  console.log(
+    "Scoped project metadata, parent environments and 25 samples passed",
+  );
+  for (let i = 0; i < 50 && !metrics.includes("mcp.tool.duration"); i++)
+    await sleep(100);
+  for (const key of [
+    "mcp.tool.duration",
+    "mcp.messages.received",
+    "mcp.tool.calls",
+    "client_id",
+    "tool_name",
+  ])
+    assert.ok(metrics.includes(key), "missing " + key);
+  assert.ok(!metrics.includes(tokens.a));
+  console.log(
+    "Hosted OAuth, docs, concurrent project headers and OTLP passed",
+  );
 } finally {
   child.kill();
   redis?.kill();

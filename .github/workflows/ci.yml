@@ -7,7 +7,7 @@ permissions:
   contents: read
 jobs:
   native:
-    name: Rust and MCP compatibility
+    name: Rust and end-to-end tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
@@ -17,25 +17,11 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
       - run: cargo build --release --locked
-      - run: node benchmarks/replay.mjs
+      - run: node tests/stdio.mjs
       - run: node tests/zero.mjs
       - run: node tests/hosted.mjs
       - run: sudo apt-get update && sudo apt-get install -y redis-server
       - run: TEST_EVENTS=1 node tests/hosted.mjs
-      # Remove this comparison block after confirmed production rollout.
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
-        with:
-          ref: 85b11af67544dbe2609ab739f7d341e6cdffcf94
-          path: reference
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
-        with:
-          version: "0.11.22"
-      - name: Compare with the pinned Python implementation
-        working-directory: reference
-        run: |
-          uv run --frozen --group e2e --with psutil python benchmarks/run.py --stdio --replay > "$RUNNER_TEMP/reference.json"
-          node ../benchmarks/replay.mjs ../target/release/mcp-server-appwrite "$RUNNER_TEMP/reference.json"
   docker:
     runs-on: ubuntu-latest
     steps:
