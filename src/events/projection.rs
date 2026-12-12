@@ -15,13 +15,21 @@ fn timestamp(v: &V) -> Option<String> {
     Some(utc.to_rfc3339_opts(SecondsFormat::Millis, true))
 }
 
-pub fn project(name: &str, a: &V, b: &V, fired: &[&str]) -> Option<(V, Option<String>)> {
-    let spec = CATALOG.get(name)?;
-    let patterns = patterns(spec, a)?;
+pub fn project(
+    name: &str,
+    a: &V,
+    b: &V,
+    fired: &[&str],
+) -> Result<(V, Option<String>), &'static str> {
+    let spec = CATALOG.get(name).ok_or("unknown_event")?;
+    let patterns = patterns(spec, a).ok_or("malformed")?;
     if !patterns.iter().any(|p| fired.contains(&p.as_str())) {
-        return None;
+        return Err("event_mismatch");
     }
-    let id = b["$id"].as_str().filter(|s| !s.is_empty())?;
+    let id = b["$id"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or("malformed")?;
     let created = timestamp(&b["$createdAt"]);
     let updated = timestamp(&b["$updatedAt"]);
     let pinned = |key: &str, arg: &str| b.get(key).is_none_or(|value| value == &a[arg]);
@@ -29,13 +37,13 @@ pub fn project(name: &str, a: &V, b: &V, fired: &[&str]) -> Option<(V, Option<St
     if let Some(allowed) = spec["status"].as_array()
         && (!allowed.contains(&b["status"]) || a.get("status").is_some_and(|s| s != &b["status"]))
     {
-        return None;
+        return Err("status");
     }
     let data = match name {
         "functions.execution.failed"
             if b["resourceType"] == "functions" && b["resourceId"] == a["function_id"] =>
         {
-            return Some((
+            return Ok((
                 json!({"function_id":a["function_id"],"execution_id":id,"status":b["status"],"trigger":text("trigger"),"response_status_code":b["responseStatusCode"].as_i64(),"created_at":created}),
                 updated.or(created),
             ));
@@ -47,9 +55,9 @@ pub fn project(name: &str, a: &V, b: &V, fired: &[&str]) -> Option<(V, Option<St
                 ("functions", "function_id")
             };
             if b["resourceType"] != kind || b["resourceId"] != a[key] {
-                return None;
+                return Err("resource_mismatch");
             }
-            return Some((
+            return Ok((
                 json!({(key):a[key],"deployment_id":id,"status":b["status"],"updated_at":updated}),
                 updated,
             ));
@@ -63,9 +71,9 @@ pub fn project(name: &str, a: &V, b: &V, fired: &[&str]) -> Option<(V, Option<St
             json!({"bucket_id":a["bucket_id"],"file_id":id,"mime_type":text("mimeType"),"size":b["sizeOriginal"].as_i64(),"created_at":created})
         }
         "users.user.created" => json!({"user_id":id,"created_at":created}),
-        _ => return None,
+        _ => return Err("resource_mismatch"),
     };
-    Some((data, created))
+    Ok((data, created))
 }
 
 #[test]
@@ -74,7 +82,7 @@ fn filter_mismatches_and_private_fields() {
     let fired = ["buckets.b.files.*.create"];
     let mut b = json!({"$id":"f","bucketId":"other","secret":"ignored","$createdAt":"2026-01-02 00:01:02.345"});
     let extract = |body: &V| project("storage.file.created", &a, body, &fired);
-    assert!(extract(&b).is_none());
+    assert_eq!(extract(&b), Err("resource_mismatch"));
     b["bucketId"] = json!("b");
     assert_eq!(
         extract(&b).unwrap().0,

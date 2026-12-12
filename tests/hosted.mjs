@@ -372,9 +372,14 @@ try {
         },
       });
     assert.equal((await send("invalid")).status, 401);
-    assert.equal((await send(signature)).status, 200);
+    const delivered = await send(signature);
+    assert.equal(delivered.status, 200);
     const event = await read();
     assert.equal(event.method, "notifications/events/event");
+    assert.deepEqual(await delivered.json(), {
+      status: "accepted",
+      eventId: event.params.eventId,
+    });
     assert.deepEqual(event.params.data, { user_id: "user", created_at: null });
     assert.equal(
       event.params._meta["io.modelcontextprotocol/subscriptionId"],
@@ -396,10 +401,22 @@ try {
     ]);
     for (let i = 0; i < 60 && hook; i++) await sleep(50);
     assert.equal(hook, undefined, "expired stream cleanup");
+    // Appwrite pauses webhooks on consecutive non-2xx responses. Report
+    // drops in the JSON body and OTLP even though the POST is acknowledged.
+    const checkDrop = async (reason) => {
+      const response = await send(signature);
+      assert.equal(response.status, 200);
+      assert.deepEqual(await response.json(), { status: "dropped", reason });
+    };
+    await checkDrop("no_listener");
     const stopped = once(redis, "exit");
     redis.kill();
     await stopped;
-    assert.equal((await send(signature)).status, 503);
+    await checkDrop("bus_error");
+    for (let i = 0; i < 50 && !metrics.includes("bus_error"); i++)
+      await sleep(100);
+    for (const key of ["mcp.events.ingress", "no_listener", "bus_error"])
+      assert.ok(metrics.includes(key), "missing " + key);
     console.log("Invalid sealing keys and Redis outage handling passed");
     console.log("Clean final JSON-RPC response on token expiry passed");
     console.log(

@@ -184,6 +184,18 @@ fn setup(version: String) -> bool {
         })
         .is_ok()
 }
+pub fn ingress(outcome: &'static str, reason: Option<&'static str>, event: Option<&str>) {
+    if let Some(m) = METRICS.get() {
+        let mut labels = vec![K::new("outcome", outcome)];
+        if let Some(reason) = reason {
+            labels.push(K::new("reason", reason));
+        }
+        if let Some(event) = event {
+            labels.push(K::new("event", event.to_owned()));
+        }
+        m.counters["events.ingress"].add(1, &labels);
+    }
+}
 pub fn rejected() {
     if let Some(m) = METRICS.get() {
         m.counters["handshake"].add(
