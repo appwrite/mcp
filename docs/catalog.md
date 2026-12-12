@@ -1,0 +1,34 @@
+# Console SDK catalog
+
+Run `node scripts/catalog.mjs --check` from the checkout with Node 22, Cargo
+and rustfmt on PATH. The check resolves the exact Console SDK from Cargo.lock,
+recomputes the HTTP and stdio bindings and response codecs, and compares them
+byte for byte with the committed files. No Appwrite credentials are needed.
+
+## Updating the SDK
+
+1. Change the Console dependency in Cargo.toml and update Cargo.lock. Use the
+   matching Console OpenAPI export from the Cloud SDK generation job.
+2. Run the following locally. Keep the export outside this repository.
+
+   ```sh
+   CONSOLE_OPENAPI=/path/to/open-api3-2.8.x-console.json node scripts/catalog.mjs
+   node scripts/catalog.mjs --check
+   cargo test --locked
+   ```
+
+3. Review the diff, including the allowlist for API-key stdio, approval flags,
+   redaction and schema changes. Repeat the stdio and hosted fixtures in CI.
+
+The schema, operator vocabulary, scopes, approval policy and profile membership
+in generated/catalog.json are inputs. The script updates the method, path,
+parameter bindings, call type and binary and multipart flags for each entry.
+It regenerates generated/models.rs from SDK response types. New or removed
+methods and unmapped parameters fail the check until their contract is reviewed.
+The four QR sign-in methods are outside the current operator contract.
+
+The Rust SDK does not expose OpenAPI password annotations. Supplying
+CONSOLE_OPENAPI refreshes scripts/secret-fields.json from response property and
+array item formats. CI uses that metadata and verifies the fields exist on the
+pinned models. The generator follows nested SDK models for typed redaction.
+Only the raw fallback after failed model conversion uses all known secret names.

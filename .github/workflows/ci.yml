@@ -12,11 +12,13 @@ jobs:
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
       - run: rustup toolchain install 1.100.0 --profile minimal --component rustfmt,clippy && rustup default 1.100.0
+      - run: node scripts/catalog.mjs --check
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
       - run: cargo build --release --locked
       - run: node benchmarks/replay.mjs
+      - run: node tests/zero.mjs
       - run: node tests/hosted.mjs
       - run: sudo apt-get update && sudo apt-get install -y redis-server
       - run: TEST_EVENTS=1 node tests/hosted.mjs

@@ -56,6 +56,65 @@ impl Zero {
             ..Default::default()
         })
     }
+    pub async fn explain(
+        &mut self,
+        s: &State,
+        account: &Account,
+        code: u16,
+        kind: &str,
+    ) -> Option<String> {
+        // An older request may finish after a Zero project has been replaced.
+        let current = self.account().ok()?;
+        if current.project != account.project || current.key != account.key {
+            return None;
+        }
+        let detail = format!("(code={code}, type={kind})");
+        if matches!(kind, "project_key_expired" | "zero_expired") {
+            let m = &self.manifest;
+            let ended = string(&m["expiresAt"]);
+            let claim = "give the user the claimLink from appwrite_get_zero_project";
+            let action = if m["extensionsRemaining"] == 0 {
+                format!(
+                    "This project cannot be extended again. To keep building, {claim} and ask them to claim it before {}.",
+                    string(&m["claimBy"])
+                )
+            } else {
+                format!(
+                    "Call appwrite_extend_zero_project to keep building (the data is kept), or {claim}."
+                )
+            };
+            return Some(format!(
+                "This Appwrite Zero project's build window ended at {ended}. {action} {detail}"
+            ));
+        }
+        if kind != "project_not_found" && !(kind == "general_unknown" && code == 500) {
+            return None;
+        }
+        let id = string(&self.manifest["$id"]).to_owned();
+        let response = Account {
+            endpoint: self.base.clone(),
+            project: "console".into(),
+            ..Default::default()
+        }
+        .request(
+            s,
+            reqwest::Method::GET,
+            &format!("/zero/{}", api::segment(&id).ok()?),
+        )
+        .query(&[("secret", string(&self.manifest["secret"]))])
+        .send()
+        .await
+        .ok()?;
+        if response.status().is_success()
+            || response.json::<V>().await.ok()?["type"] != "zero_not_found"
+        {
+            return None;
+        }
+        *self = Self::default();
+        Some(format!(
+            "The Appwrite Zero project {id} no longer exists here: it was claimed or deleted. If the user claimed it, ask them to reconnect with APPWRITE_PROJECT_ID and APPWRITE_API_KEY. Otherwise call appwrite_create_zero_project to start a new one. {detail}"
+        ))
+    }
     async fn create(&mut self, s: &State, a: &V) -> Response {
         if !self.manifest.is_null() && remaining(&self.manifest).is_none_or(|t| t > 0) {
             return Err("This session already has an active Appwrite Zero project.".into());

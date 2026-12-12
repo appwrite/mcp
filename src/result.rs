@@ -5,17 +5,26 @@ use std::collections::BTreeSet;
 
 use uuid::Uuid;
 
-pub fn redact(v: &mut V, keys: &HashSet<String>, names: &mut BTreeSet<String>) {
+#[derive(Clone, Copy)]
+pub enum Policy<'a> {
+    Typed(&'static str),
+    Raw(&'a HashSet<String>),
+}
+pub fn redact(v: &mut V, policy: Policy<'_>, names: &mut BTreeSet<String>) {
     match v {
         V::Array(values) => {
             for x in values {
-                redact(x, keys, names)
+                redact(x, policy, names)
             }
         }
         V::Object(fields) => {
             let mut fingerprints = vec![];
             for (key, value) in fields.iter_mut() {
-                if keys.contains(key)
+                let secret = match policy {
+                    Policy::Typed(model) => api::secret_fields(model).contains(&key.as_str()),
+                    Policy::Raw(keys) => keys.contains(key),
+                };
+                if secret
                     && !value.is_null()
                     && value != ""
                     && !value.as_array().is_some_and(Vec::is_empty)
@@ -33,7 +42,14 @@ pub fn redact(v: &mut V, keys: &HashSet<String>, names: &mut BTreeSet<String>) {
                     }
                     *value = json!("[redacted]");
                 } else {
-                    redact(value, keys, names)
+                    match policy {
+                        Policy::Raw(_) => redact(value, policy, names),
+                        Policy::Typed(model) => {
+                            if let Some(child) = api::child_model(model, key) {
+                                redact(value, Policy::Typed(child), names)
+                            }
+                        }
+                    }
                 }
             }
             fields.extend(fingerprints);
@@ -102,12 +118,22 @@ fn matrix(v: &V) -> Option<V> {
     Some(json!({"resultType":"matrix","result":result}))
 }
 impl State {
-    pub async fn output(&self, name: &str, mut payload: V, reveal: bool, write: bool) -> Response {
-        let mut names = BTreeSet::new();
-        if !reveal {
-            redact(&mut payload, &self.secrets, &mut names);
-        }
-        let mut content = vec![text(pretty(&payload))];
+    pub async fn output(
+        &self,
+        name: &str,
+        payload: V,
+        names: BTreeSet<String>,
+        write: bool,
+        fallback: bool,
+    ) -> V {
+        let body = pretty(&payload);
+        let mut content = vec![text(if fallback {
+            format!(
+                "Appwrite accepted the request and it succeeded. The SDK could not deserialize the response into its model, so the raw payload follows. Do not retry.\n{body}"
+            )
+        } else {
+            body
+        })];
         if !names.is_empty() {
             let list = names.into_iter().collect::<Vec<_>>().join(", ");
             content.push(text(format!("Secrets redacted from this result: {list}. Each redacted string has a <field>Fingerprint (a SHA-256 prefix) to compare against a stored copy. Only if the user explicitly asks to see a secret in this conversation, read it again with reveal_secrets=true (do not repeat a create, which would make a new secret).")));
@@ -116,7 +142,7 @@ impl State {
         if !write && let Some(series) = matrix(&payload) {
             result["structuredContent"] = series;
         }
-        Ok(result)
+        result
     }
     pub async fn preview(&self, name: &str, mut content: Vec<V>, summary: Option<String>) -> V {
         if !self.http {

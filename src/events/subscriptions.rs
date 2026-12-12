@@ -3,7 +3,7 @@ use chrono::{SecondsFormat, Utc};
 use futures_util::StreamExt;
 use regex::Regex;
 use reqwest::Method;
-use tokio::time::{Duration, sleep, timeout};
+use tokio::time::{Duration, Instant, sleep, timeout, timeout_at};
 type Error = (i32, String);
 type Result<T> = std::result::Result<T, Error>;
 fn bad(message: &str) -> Error {
@@ -15,6 +15,76 @@ fn internal(_: String) -> Error {
 fn forbidden() -> Error {
     (-32012,"Event subscriptions need access to the project and the project:webhooks.read and project:webhooks.write scopes.".into())
 }
+const RESOURCE_MISSING: &str = "The subscribed resource no longer exists.";
+const WEBHOOK_MISSING: &str = "The subscription webhook no longer exists.";
+const LEASE: Duration = Duration::from_secs(300);
+const RENEW: Duration = Duration::from_secs(120);
+const RETRY: Duration = Duration::from_secs(15);
+fn upstream(status: u16, missing: &str) -> Error {
+    match status {
+        401 | 403 => forbidden(),
+        404 => (-32011, missing.into()),
+        _ => internal(String::new()),
+    }
+}
+async fn checked(req: reqwest::RequestBuilder, missing: &str) -> Result<reqwest::Response> {
+    let response = req.send().await.map_err(|_| internal(String::new()))?;
+    if response.status().is_success() {
+        Ok(response)
+    } else {
+        Err(upstream(response.status().as_u16(), missing))
+    }
+}
+
+// The lease begins when sealing the record, before the upstream write.
+// Keep timers independent of Redis reads and heartbeat delivery.
+async fn maintain<F: Future<Output = Result<()>>>(
+    mut lease: Instant,
+    renew: impl Fn() -> F,
+    notify: impl Fn(&str, V) -> bool,
+) {
+    let mut delay = RENEW;
+    loop {
+        let expiry = lease + LEASE;
+        let attempt = async {
+            sleep(delay).await;
+            let issued = Instant::now();
+            let result = timeout(Duration::from_secs(30), renew())
+                .await
+                .unwrap_or_else(|_| Err((-32603, "Appwrite did not answer in time".into())));
+            (issued, result)
+        };
+        let Ok((issued, result)) = timeout_at(expiry, attempt).await else {
+            notify(
+                "terminated",
+                json!({"error":{"code":-32603,"message":"The subscription could not be renewed"}}),
+            );
+            return;
+        };
+        match result {
+            Ok(()) => {
+                lease = issued;
+                delay = RENEW;
+            }
+            Err((code, message)) => {
+                let mut error = json!({"code":code,"message":message});
+                if code == -32011 {
+                    error["data"] =
+                        json!({"kind":if message==WEBHOOK_MISSING{"subscription"}else{"resource"}});
+                }
+                if matches!(code, -32011 | -32012) {
+                    notify("terminated", json!({"error":error}));
+                    return;
+                }
+                if !notify("error", json!({"error":error})) {
+                    return;
+                }
+                delay = RETRY;
+            }
+        }
+    }
+}
+
 fn timestamp(ms: i64) -> String {
     chrono::DateTime::from_timestamp_millis(ms)
         .unwrap()
@@ -156,7 +226,7 @@ impl Subscription {
                 ("total", "false"),
             ]);
         }
-        api::send(req).await.map_err(|_| forbidden())?;
+        checked(req, RESOURCE_MISSING).await?;
         let mut offset = 0;
         let mut exists = false;
         let mut expired = Vec::new();
@@ -171,10 +241,17 @@ impl Subscription {
                     json!({"method":"offset","values":[offset]}).to_string(),
                 ),
             ];
-            let page = api::json_response(self.request(Method::GET, "/webhooks").query(&queries))
-                .await
-                .map_err(|_| forbidden())?;
-            let hooks = page["webhooks"].as_array().ok_or_else(forbidden)?;
+            let page = checked(
+                self.request(Method::GET, "/webhooks").query(&queries),
+                RESOURCE_MISSING,
+            )
+            .await?
+            .json::<V>()
+            .await
+            .map_err(|_| internal(String::new()))?;
+            let hooks = page["webhooks"]
+                .as_array()
+                .ok_or_else(|| internal(String::new()))?;
             for hook in hooks {
                 let id = string(&hook["$id"]);
                 if id == self.id {
@@ -226,7 +303,10 @@ impl Subscription {
         let record = json!({"version":1,"id":id,"principal":self.owner,"event":{"name":name,"arguments":a},"delivery":delivery,"lease":{"expiresAt":timestamp(expires),"refreshBefore":refresh},"extensions":{}});
         let password = key.seal(&context, &record).map_err(internal)?;
         let exists = self.prepare().await?;
-        if self.push && exists != renew {
+        if renew && !exists {
+            return Err((-32011, WEBHOOK_MISSING.into()));
+        }
+        if self.push && exists && !renew {
             return Err(forbidden());
         }
         if !self.push {
@@ -243,19 +323,19 @@ impl Subscription {
         let secret = key.signing_key(id);
         let mut body = json!({"url":format!("{}/appwrite/webhooks/{id}",self.events.public),"name":label,"events":patterns(self.spec,a).ok_or_else(forbidden)?,"enabled":true,"tls":true,"authUsername":"mcp-events","authPassword":password});
         let req = if exists {
-            api::send(
+            checked(
                 self.request(Method::PATCH, &format!("/webhooks/{id}/secret"))
                     .json(&json!({"secret":secret})),
+                WEBHOOK_MISSING,
             )
-            .await
-            .map_err(internal)?;
+            .await?;
             self.request(Method::PUT, &format!("/webhooks/{id}"))
         } else {
             body["secret"] = json!(secret);
             body["webhookId"] = json!(id);
             self.request(Method::POST, "/webhooks")
         };
-        api::send(req.json(&body)).await.map_err(internal)?;
+        checked(req.json(&body), WEBHOOK_MISSING).await?;
         Ok(json!({"id":id,"refreshBefore":refresh,"cursor":null,"truncated":false}))
     }
 }
@@ -323,6 +403,7 @@ async fn open(events: Arc<Events>, user: &auth::Verified, p: &V, id: &V) -> Resu
     *slots.entry(sub.owner.clone()).or_default() += 1;
     drop(slots);
     let id = id.clone();
+    let final_response = json!({"jsonrpc":"2.0","id":id,"result":{"_meta":{}}});
     let expires = user.1["exp"].as_i64().ok_or_else(forbidden)?;
     let (tx, mut rx) = tokio::sync::mpsc::channel::<V>(32);
     let (ready, opened) = tokio::sync::oneshot::channel();
@@ -342,8 +423,9 @@ async fn open(events: Arc<Events>, user: &auth::Verified, p: &V, id: &V) -> Resu
         };
         let init = async {
             let c = connect().await?;
-            sub.save(300000, false).await?;
-            Ok::<_, Error>(c)
+            let issued = Instant::now();
+            sub.save(LEASE.as_millis() as i64, false).await?;
+            Ok::<_, Error>((c, issued))
         };
         let start = timeout(Duration::from_secs(30), init)
             .await
@@ -352,51 +434,68 @@ async fn open(events: Arc<Events>, user: &auth::Verified, p: &V, id: &V) -> Resu
             Err(e) => {
                 let _ = ready.send(Err(e));
             }
-            Ok(mut connection) => {
+            Ok((mut connection, issued)) => {
                 let _ = ready.send(Ok(()));
                 let notify = |kind: &str, mut params: V| {
                     params["_meta"]["io.modelcontextprotocol/subscriptionId"] = id.clone();
                     tx.try_send(json!({"jsonrpc":"2.0","method":format!("notifications/events/{kind}"),"params":params})).is_ok()
                 };
-                let mut truncated = false;
-                let mut renew = tokio::time::Instant::now() + Duration::from_secs(120);
-                let mut beat = tokio::time::interval(Duration::from_secs(25));
-                beat.tick().await;
-                'listen: loop {
-                    if !notify("active", json!({"cursor":null,"truncated":truncated})) {
-                        break;
-                    }
-                    let mut messages = connection.on_message();
+                let listen = async {
+                    let mut truncated = false;
                     loop {
-                        let remaining = (expires - Utc::now().timestamp() - 5).max(0) as u64;
-                        tokio::select! {
-                            _=tx.closed()=>break 'listen,
-                            _=sleep(Duration::from_secs(remaining))=>{
-                                notify("terminated",json!({"error":{"code":-32012,"message":"Reconnect with a fresh access token"}}));break 'listen
-                            }
-                            _=beat.tick()=>if !notify("heartbeat",json!({"cursor":null})){break 'listen},
-                            _=tokio::time::sleep_until(renew)=>{
-                                if !matches!(timeout(Duration::from_secs(30),sub.save(300000,true)).await,Ok(Ok(_))){
-                                    notify("terminated",json!({"error":{"code":-32603,"message":"Subscription renewal failed"}}));break 'listen
+                        if !notify("active", json!({"cursor":null,"truncated":truncated})) {
+                            return;
+                        }
+                        {
+                            let mut messages = connection.on_message();
+                            while let Some(message) = messages.next().await {
+                                if let Ok(v) =
+                                    serde_json::from_slice::<V>(message.get_payload_bytes())
+                                    && v.is_object()
+                                    && !notify("event", v)
+                                {
+                                    return;
                                 }
-                                renew=tokio::time::Instant::now()+Duration::from_secs(120);
                             }
-                            message=messages.next()=>{
-                                let Some(message)=message else{break};
-                                if let Ok(v)=serde_json::from_slice::<V>(message.get_payload_bytes()) && v.is_object() && !notify("event",v){break 'listen}
+                        }
+                        if !notify(
+                            "error",
+                            json!({"error":{"code":-32603,"message":"Event bus connection lost"}}),
+                        ) {
+                            return;
+                        }
+                        loop {
+                            sleep(RETRY).await;
+                            if let Ok(Ok(new)) = timeout(Duration::from_secs(10), connect()).await {
+                                connection = new;
+                                truncated = true;
+                                break;
                             }
                         }
                     }
-                    drop(messages);
-                    tokio::select! {_=tx.closed()=>break,_=sleep(Duration::from_secs(15))=>{}}
-                    let Ok(Ok(new)) = timeout(Duration::from_secs(10), connect()).await else {
-                        break;
-                    };
-                    connection = new;
-                    truncated = true;
+                };
+                let heartbeat = async {
+                    loop {
+                        sleep(Duration::from_secs(25)).await;
+                        if !notify("heartbeat", json!({"cursor":null})) {
+                            return;
+                        }
+                    }
+                };
+                let remaining = (expires - Utc::now().timestamp() - 60).max(0) as u64;
+                tokio::select! {
+                    biased;
+                    _=tx.closed()=>{},
+                    _=listen=>{},
+                    _=sleep(Duration::from_secs(remaining))=>{},
+                    _=maintain(issued,|| async {sub.save(LEASE.as_millis() as i64,true).await.map(|_|())},notify)=>{},
+                    _=heartbeat=>{},
                 }
             }
         }
+        // Drain queued notifications before the final response. A disconnected
+        // client has already dropped the SSE body and cannot receive a result.
+        drop(tx);
         let _ = timeout(Duration::from_secs(10), sub.remove()).await;
         let mut slots = events.streams.lock().await;
         if let Some(n) = slots.get_mut(&sub.owner) {
@@ -411,6 +510,96 @@ async fn open(events: Arc<Events>, user: &auth::Verified, p: &V, id: &V) -> Resu
         while let Some(value)=rx.recv().await{
             yield Ok::<_,std::convert::Infallible>(Event::default().data(value.to_string()))
         }
+        yield Ok(Event::default().data(final_response.to_string()));
     })
     .into_response())
+}
+
+// Virtual time exercises multiple five-minute leases without test-only
+// configuration in the public server or a real wait in the HTTP suite.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    #[tokio::test(start_paused = true)]
+    async fn transient_renewals_retry_then_return_to_normal_schedule() {
+        let start = Instant::now();
+        let calls = RefCell::new(Vec::new());
+        let messages = RefCell::new(Vec::new());
+        maintain(
+            start,
+            || async {
+                let i = {
+                    let mut v = calls.borrow_mut();
+                    v.push(start.elapsed().as_secs());
+                    v.len()
+                };
+                match i {
+                    1 => Err(upstream(503, RESOURCE_MISSING)),
+                    2 => std::future::pending().await,
+                    3 => Ok(()),
+                    _ => Err(upstream(403, RESOURCE_MISSING)),
+                }
+            },
+            |method, p| {
+                messages
+                    .borrow_mut()
+                    .push((method.to_owned(), p["error"]["code"].as_i64().unwrap()));
+                true
+            },
+        )
+        .await;
+        assert_eq!(*calls.borrow(), [120, 135, 180, 300]);
+        assert_eq!(
+            *messages.borrow(),
+            [
+                ("error".into(), -32603),
+                ("error".into(), -32603),
+                ("terminated".into(), -32012)
+            ]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn lost_webhook_and_resource_end_immediately() {
+        for (missing, kind) in [
+            (RESOURCE_MISSING, "resource"),
+            (WEBHOOK_MISSING, "subscription"),
+        ] {
+            let start = Instant::now();
+            let called = std::cell::Cell::new(false);
+            maintain(
+                start,
+                || async { Err(upstream(404, missing)) },
+                |method, p| {
+                    called.set(true);
+                    assert_eq!(method, "terminated");
+                    assert_eq!(p["error"]["code"], -32011);
+                    assert_eq!(p["error"]["data"]["kind"], kind);
+                    true
+                },
+            )
+            .await;
+            assert!(called.get());
+            assert_eq!(start.elapsed(), RENEW);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn repeated_timeouts_end_only_at_expiry() {
+        let start = Instant::now();
+        let terminated = std::cell::Cell::new(false);
+        maintain(start, std::future::pending, |method, p| {
+            assert_eq!(p["error"]["code"], -32603);
+            if method == "terminated" {
+                assert!(start.elapsed() >= LEASE);
+                terminated.set(true);
+            }
+            true
+        })
+        .await;
+        assert!(terminated.get());
+        assert_eq!(start.elapsed(), LEASE);
+    }
 }

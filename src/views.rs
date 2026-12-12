@@ -76,6 +76,7 @@ impl View<'_> {
                 self.ctx,
             )
             .await
+            .map(api::Execution::value)
     }
     async fn deployment(&self) -> Response {
         let a = self.args;
@@ -364,7 +365,10 @@ pub async fn call(
                 "appwrite_view_write runs {tool} only with confirm_write=true."
             ));
         }
-        let doc = state.execute(Some(account), name, a, params, ctx).await?;
+        let doc = match state.execute(Some(account), name, a, params, ctx).await? {
+            api::Execution::Protocol(result) => return Ok(result),
+            api::Execution::Document(document) => document,
+        };
         let data = if tool.starts_with("users_") {
             project_row("users", &doc)
         } else if tool == "tables_db_update_row" {

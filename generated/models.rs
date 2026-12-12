@@ -1,4 +1,4 @@
-pub fn decode_model(tool: &str, data: V) -> Response {
+pub fn decode_model(tool: &str, data: &V) -> Response {
     let mut value = match tool {
         "avatars_update_photo" => model::<appwrite_console::models::Account>(data)?,
         "activities_get_event" => model::<appwrite_console::models::ActivityEvent>(data)?,
@@ -1253,7 +1253,7 @@ pub fn decode_model(tool: &str, data: V) -> Response {
             model::<appwrite_console::models::Webhook>(data)?
         }
         "webhooks_list" => model::<appwrite_console::models::WebhookList>(data)?,
-        _ => return Ok(data),
+        _ => return Ok(data.clone()),
     };
     match tool {
         "avatars_update_photo" => numbers("Account", &mut value),
@@ -5356,5 +5356,408 @@ fn numbers(name: &str, v: &mut V) {
             }
         }
         _ => (),
+    }
+}
+pub fn response_model(tool: &str) -> Option<&'static str> {
+    match tool {
+        "apps_create" | "apps_get" | "apps_update" | "apps_update_labels" | "apps_update_team" => {
+            Some("App")
+        }
+        "apps_create_key" | "apps_get_key" => Some("AppKey"),
+        "apps_list_keys" => Some("AppKeyList"),
+        "apps_get_secret" => Some("AppSecret"),
+        "apps_list_secrets" => Some("AppSecretList"),
+        "apps_create_secret" => Some("AppSecretPlaintext"),
+        "apps_list" => Some("AppsList"),
+        "documents_db_create_failover"
+        | "mongo_create"
+        | "mongo_create_branch"
+        | "mongo_create_failover"
+        | "mongo_create_migration"
+        | "mongo_create_upgrade"
+        | "mongo_delete_branch"
+        | "mongo_get"
+        | "mongo_update"
+        | "mongo_update_maintenance"
+        | "mysql_create"
+        | "mysql_create_branch"
+        | "mysql_create_failover"
+        | "mysql_create_migration"
+        | "mysql_create_upgrade"
+        | "mysql_delete_branch"
+        | "mysql_get"
+        | "mysql_update"
+        | "mysql_update_maintenance"
+        | "postgresql_create"
+        | "postgresql_create_branch"
+        | "postgresql_create_extension"
+        | "postgresql_create_failover"
+        | "postgresql_create_migration"
+        | "postgresql_create_upgrade"
+        | "postgresql_delete_branch"
+        | "postgresql_delete_extension"
+        | "postgresql_get"
+        | "postgresql_update"
+        | "postgresql_update_maintenance"
+        | "tables_db_create_failover"
+        | "vectors_db_create_failover" => Some("DedicatedDatabase"),
+        "mongo_list_branches" | "mysql_list_branches" | "postgresql_list_branches" => {
+            Some("DedicatedDatabaseBranchList")
+        }
+        "mongo_list" | "mysql_list" | "postgresql_list" => Some("DedicatedDatabaseList"),
+        "account_create_device" | "account_get_device" => Some("Device"),
+        "domains_create_purchase"
+        | "domains_create_transfer_in"
+        | "domains_update_purchase"
+        | "domains_update_transfer_in" => Some("DomainPurchase"),
+        "domains_create_transfer_out" => Some("DomainTransferOut"),
+        "organization_create_ephemeral_project_key" | "project_create_ephemeral_key" => {
+            Some("EphemeralKey")
+        }
+        "organizations_estimation_delete_organization" => Some("EstimationDeleteOrganization"),
+        "account_list_identities" | "users_list_identities" => Some("IdentityList"),
+        "organizations_create_invoice_payment"
+        | "organizations_get_invoice"
+        | "organizations_validate_invoice" => Some("Invoice"),
+        "account_list_invoices" | "organizations_list_invoices" => Some("InvoiceList"),
+        "account_create_jwt" | "users_create_jwt" => Some("Jwt"),
+        "account_create_key"
+        | "account_get_key"
+        | "account_update_key"
+        | "organization_create_key"
+        | "organization_create_project_key"
+        | "organization_get_key"
+        | "organization_get_project_key"
+        | "organization_update_key"
+        | "organization_update_project_key"
+        | "project_create_key"
+        | "project_get_key"
+        | "project_update_key" => Some("Key"),
+        "account_list_keys"
+        | "organization_list_keys"
+        | "organization_list_project_keys"
+        | "project_list_keys" => Some("KeyList"),
+        "users_get_mfa_challenge" => Some("MfaChallengeSecret"),
+        "account_create_mfa_recovery_codes"
+        | "account_get_mfa_recovery_codes"
+        | "account_update_mfa_recovery_codes"
+        | "users_create_mfa_recovery_codes"
+        | "users_get_mfa_recovery_codes"
+        | "users_update_mfa_recovery_codes" => Some("MfaRecoveryCodes"),
+        "account_create_mfa_authenticator" => Some("MfaType"),
+        "project_update_o_auth2_amazon" => Some("OAuth2Amazon"),
+        "project_update_o_auth2_apple" => Some("OAuth2Apple"),
+        "project_update_o_auth2_appwrite" => Some("OAuth2Appwrite"),
+        "project_update_o_auth2_atlassian" => Some("OAuth2Atlassian"),
+        "project_update_o_auth2_auth0" => Some("OAuth2Auth0"),
+        "project_update_o_auth2_authentik" => Some("OAuth2Authentik"),
+        "project_update_o_auth2_autodesk" => Some("OAuth2Autodesk"),
+        "project_update_o_auth2_bird" => Some("OAuth2Bird"),
+        "project_update_o_auth2_bitbucket" => Some("OAuth2Bitbucket"),
+        "project_update_o_auth2_bitly" => Some("OAuth2Bitly"),
+        "project_update_o_auth2_box" => Some("OAuth2Box"),
+        "project_update_o_auth2_clerk" => Some("OAuth2Clerk"),
+        "project_update_o_auth2_cloudflare" => Some("OAuth2Cloudflare"),
+        "project_update_o_auth2_dailymotion" => Some("OAuth2Dailymotion"),
+        "project_update_o_auth2_discord" => Some("OAuth2Discord"),
+        "project_update_o_auth2_disqus" => Some("OAuth2Disqus"),
+        "project_update_o_auth2_dropbox" => Some("OAuth2Dropbox"),
+        "project_update_o_auth2_etsy" => Some("OAuth2Etsy"),
+        "project_update_o_auth2_facebook" => Some("OAuth2Facebook"),
+        "project_update_o_auth2_figma" => Some("OAuth2Figma"),
+        "project_update_o_auth2_fusion_auth" => Some("OAuth2FusionAuth"),
+        "project_update_o_auth2_git_hub" => Some("OAuth2Github"),
+        "project_update_o_auth2_gitlab" => Some("OAuth2Gitlab"),
+        "project_update_o_auth2_google" => Some("OAuth2Google"),
+        "project_update_o_auth2_hugging_face" => Some("OAuth2HuggingFace"),
+        "project_update_o_auth2_instagram" => Some("OAuth2Instagram"),
+        "project_update_o_auth2_kakao" => Some("OAuth2Kakao"),
+        "project_update_o_auth2_keycloak" => Some("OAuth2Keycloak"),
+        "project_update_o_auth2_kick" => Some("OAuth2Kick"),
+        "project_update_o_auth2_line" => Some("OAuth2Line"),
+        "project_update_o_auth2_linear" => Some("OAuth2Linear"),
+        "project_update_o_auth2_linkedin" => Some("OAuth2Linkedin"),
+        "project_update_o_auth2_microsoft" => Some("OAuth2Microsoft"),
+        "project_update_o_auth2_naver" => Some("OAuth2Naver"),
+        "project_update_o_auth2_netlify" => Some("OAuth2Netlify"),
+        "project_update_o_auth2_notion" => Some("OAuth2Notion"),
+        "project_update_o_auth2_oidc" => Some("OAuth2Oidc"),
+        "project_update_o_auth2_okta" => Some("OAuth2Okta"),
+        "project_update_o_auth2_patreon" => Some("OAuth2Patreon"),
+        "project_update_o_auth2_paypal" | "project_update_o_auth2_paypal_sandbox" => {
+            Some("OAuth2Paypal")
+        }
+        "project_update_o_auth2_podio" => Some("OAuth2Podio"),
+        "project_update_o_auth2_railway" => Some("OAuth2Railway"),
+        "project_update_o_auth2_reddit" => Some("OAuth2Reddit"),
+        "project_update_o_auth2_resend" => Some("OAuth2Resend"),
+        "project_update_o_auth2_roblox" => Some("OAuth2Roblox"),
+        "project_update_o_auth2_salesforce" => Some("OAuth2Salesforce"),
+        "project_update_o_auth2_slack" => Some("OAuth2Slack"),
+        "project_update_o_auth2_spotify" => Some("OAuth2Spotify"),
+        "project_update_o_auth2_strava" => Some("OAuth2Strava"),
+        "project_update_o_auth2_stripe" => Some("OAuth2Stripe"),
+        "project_update_o_auth2_supabase" => Some("OAuth2Supabase"),
+        "project_update_o_auth2_tik_tok" => Some("OAuth2TikTok"),
+        "project_update_o_auth2_tradeshift" | "project_update_o_auth2_tradeshift_sandbox" => {
+            Some("OAuth2Tradeshift")
+        }
+        "project_update_o_auth2_twitch" => Some("OAuth2Twitch"),
+        "project_update_o_auth2_vk" => Some("OAuth2VK"),
+        "project_update_o_auth2_vercel" => Some("OAuth2Vercel"),
+        "project_update_o_auth2_vipps" | "project_update_o_auth2_vipps_sandbox" => {
+            Some("OAuth2Vipps")
+        }
+        "project_update_o_auth2_webflow" => Some("OAuth2Webflow"),
+        "project_update_o_auth2_word_press" => Some("OAuth2WordPress"),
+        "project_update_o_auth2_work_os" => Some("OAuth2WorkOS"),
+        "project_update_o_auth2_x" => Some("OAuth2X"),
+        "project_update_o_auth2_yahoo" => Some("OAuth2Yahoo"),
+        "project_update_o_auth2_yandex" => Some("OAuth2Yandex"),
+        "project_update_o_auth2_zoho" => Some("OAuth2Zoho"),
+        "project_update_o_auth2_zoom" => Some("OAuth2Zoom"),
+        "oauth2_create_device_authorization" => Some("Oauth2DeviceAuthorization"),
+        "apps_create_installation_token" | "oauth2_create_token" => Some("Oauth2Token"),
+        "account_create_payment_method"
+        | "account_get_payment_method"
+        | "account_update_payment_method"
+        | "account_update_payment_method_mandate_options"
+        | "account_update_payment_method_provider"
+        | "organizations_get_payment_method" => Some("PaymentMethod"),
+        "account_list_payment_methods" => Some("PaymentMethodList"),
+        "organization_create_project"
+        | "organization_get_project"
+        | "organization_update_project"
+        | "organization_update_project_transfer_status"
+        | "project_get"
+        | "project_update_account_devices_policy"
+        | "project_update_auth_method"
+        | "project_update_deny_aliased_email_policy"
+        | "project_update_deny_corporate_email_policy"
+        | "project_update_deny_disposable_email_policy"
+        | "project_update_deny_free_email_policy"
+        | "project_update_deny_realtime_guests_policy"
+        | "project_update_labels"
+        | "project_update_ldap"
+        | "project_update_membership_privacy_policy"
+        | "project_update_mfa_factors_policy"
+        | "project_update_o_auth2_server"
+        | "project_update_passkey_policy"
+        | "project_update_password_dictionary_policy"
+        | "project_update_password_history_policy"
+        | "project_update_password_personal_data_policy"
+        | "project_update_password_pwned_policy"
+        | "project_update_password_rotation_policy"
+        | "project_update_protocol"
+        | "project_update_service"
+        | "project_update_session_alert_policy"
+        | "project_update_session_duration_policy"
+        | "project_update_session_invalidation_policy"
+        | "project_update_session_limit_policy"
+        | "project_update_smtp"
+        | "project_update_user_limit_policy"
+        | "projects_update_team" => Some("Project"),
+        "organization_list_projects" => Some("ProjectList"),
+        "account_create_qr_token" | "account_get_qr_token" | "account_update_qr_token_status" => {
+            Some("QrToken")
+        }
+        "tokens_create_file_token" | "tokens_get" | "tokens_update" => Some("ResourceToken"),
+        "tokens_list" => Some("ResourceTokenList"),
+        "account_create_anonymous_session"
+        | "account_create_email_password_session"
+        | "account_create_id_token_session"
+        | "account_create_ldap_session"
+        | "account_create_session"
+        | "account_get_session"
+        | "account_update_device_session"
+        | "account_update_magic_url_session"
+        | "account_update_mfa_challenge"
+        | "account_update_phone_session"
+        | "account_update_session"
+        | "users_create_session" => Some("Session"),
+        "account_list_sessions" | "users_list_sessions" => Some("SessionList"),
+        "account_create_email_token"
+        | "account_create_email_verification"
+        | "account_create_email_verification_otp"
+        | "account_create_magic_url_token"
+        | "account_create_phone_token"
+        | "account_create_phone_verification"
+        | "account_create_recovery"
+        | "account_create_recovery_otp"
+        | "account_create_verification"
+        | "account_update_email_verification"
+        | "account_update_email_verification_otp"
+        | "account_update_phone_verification"
+        | "account_update_recovery"
+        | "account_update_recovery_otp"
+        | "account_update_verification"
+        | "users_create_token" => Some("Token"),
+        "account_update_passkey_token" => Some("TokenSecret"),
+        "organization_create_project_transfer" | "organization_get_project_transfer" => {
+            Some("Transfer")
+        }
+        "organization_list_project_transfers" => Some("TransferList"),
+        "account_create"
+        | "account_get"
+        | "account_update_email"
+        | "account_update_mfa"
+        | "account_update_mfa_authenticator"
+        | "account_update_name"
+        | "account_update_password"
+        | "account_update_phone"
+        | "account_update_prefs"
+        | "account_update_status"
+        | "users_create"
+        | "users_create_argon2_user"
+        | "users_create_bcrypt_user"
+        | "users_create_md5_user"
+        | "users_create_ph_pass_user"
+        | "users_create_scrypt_modified_user"
+        | "users_create_scrypt_user"
+        | "users_create_sha_user"
+        | "users_get"
+        | "users_update_email"
+        | "users_update_email_verification"
+        | "users_update_impersonator"
+        | "users_update_labels"
+        | "users_update_mfa"
+        | "users_update_name"
+        | "users_update_password"
+        | "users_update_phone"
+        | "users_update_phone_verification"
+        | "users_update_status" => Some("User"),
+        "users_list" => Some("UserList"),
+        "webhooks_create" | "webhooks_get" | "webhooks_update" | "webhooks_update_secret" => {
+            Some("Webhook")
+        }
+        "webhooks_list" => Some("WebhookList"),
+        _ => None,
+    }
+}
+pub fn secret_fields(model: &str) -> &'static [&'static str] {
+    match model {
+        "AlgoScryptModified" => &["signerKey"],
+        "AppKey" => &["secret"],
+        "AppSecret" => &["secret"],
+        "AppSecretPlaintext" => &["secret"],
+        "DedicatedDatabase" => &["connectionPassword", "connectionString"],
+        "DedicatedDatabaseBranch" => &["connectionString", "password"],
+        "Device" => &["secret"],
+        "DomainPurchase" => &["clientSecret"],
+        "DomainTransferOut" => &["authCode"],
+        "EphemeralKey" => &["secret"],
+        "Identity" => &[
+            "providerAccessToken",
+            "providerIdToken",
+            "providerRefreshToken",
+        ],
+        "Invoice" => &["clientSecret"],
+        "Jwt" => &["jwt"],
+        "Key" => &["secret"],
+        "MfaChallengeSecret" => &["code"],
+        "MfaRecoveryCodes" => &["recoveryCodes"],
+        "MfaType" => &["secret", "uri"],
+        "OAuth2Amazon" => &["clientSecret"],
+        "OAuth2Apple" => &["p8File"],
+        "OAuth2Appwrite" => &["clientSecret"],
+        "OAuth2Atlassian" => &["clientSecret"],
+        "OAuth2Auth0" => &["clientSecret"],
+        "OAuth2Authentik" => &["clientSecret"],
+        "OAuth2Autodesk" => &["clientSecret"],
+        "OAuth2Bird" => &["clientSecret"],
+        "OAuth2Bitbucket" => &["secret"],
+        "OAuth2Bitly" => &["clientSecret"],
+        "OAuth2Box" => &["clientSecret"],
+        "OAuth2Clerk" => &["clientSecret"],
+        "OAuth2Cloudflare" => &["clientSecret"],
+        "OAuth2Dailymotion" => &["apiSecret"],
+        "OAuth2Discord" => &["clientSecret"],
+        "OAuth2Disqus" => &["secretKey"],
+        "OAuth2Dropbox" => &["appSecret"],
+        "OAuth2Etsy" => &["sharedSecret"],
+        "OAuth2Facebook" => &["appSecret"],
+        "OAuth2Figma" => &["clientSecret"],
+        "OAuth2FusionAuth" => &["clientSecret"],
+        "OAuth2Github" => &["clientSecret"],
+        "OAuth2Gitlab" => &["secret"],
+        "OAuth2Google" => &["clientSecret"],
+        "OAuth2HuggingFace" => &["clientSecret"],
+        "OAuth2Instagram" => &["clientSecret"],
+        "OAuth2Kakao" => &["clientSecret"],
+        "OAuth2Keycloak" => &["clientSecret"],
+        "OAuth2Kick" => &["clientSecret"],
+        "OAuth2Line" => &["clientSecret"],
+        "OAuth2Linear" => &["clientSecret"],
+        "OAuth2Linkedin" => &["primaryClientSecret"],
+        "OAuth2Microsoft" => &["applicationSecret"],
+        "OAuth2Naver" => &["clientSecret"],
+        "OAuth2Netlify" => &["clientSecret"],
+        "OAuth2Notion" => &["oauthClientSecret"],
+        "OAuth2Oidc" => &["clientSecret"],
+        "OAuth2Okta" => &["clientSecret"],
+        "OAuth2Patreon" => &["clientSecret"],
+        "OAuth2Paypal" => &["secretKey"],
+        "OAuth2Podio" => &["clientSecret"],
+        "OAuth2Railway" => &["clientSecret"],
+        "OAuth2Reddit" => &["clientSecret"],
+        "OAuth2Resend" => &["clientSecret"],
+        "OAuth2Roblox" => &["clientSecret"],
+        "OAuth2Salesforce" => &["customerSecret"],
+        "OAuth2Slack" => &["clientSecret"],
+        "OAuth2Spotify" => &["clientSecret"],
+        "OAuth2Strava" => &["clientSecret"],
+        "OAuth2Stripe" => &["apiSecretKey"],
+        "OAuth2Supabase" => &["clientSecret"],
+        "OAuth2TikTok" => &["clientSecret"],
+        "OAuth2Tradeshift" => &["oauth2ClientSecret"],
+        "OAuth2Twitch" => &["clientSecret"],
+        "OAuth2VK" => &["clientSecret"],
+        "OAuth2Vercel" => &["clientSecret"],
+        "OAuth2Vipps" => &["clientSecret"],
+        "OAuth2Webflow" => &["clientSecret"],
+        "OAuth2WordPress" => &["clientSecret"],
+        "OAuth2WorkOS" => &["clientSecret"],
+        "OAuth2X" => &["secretKey"],
+        "OAuth2Yahoo" => &["clientSecret"],
+        "OAuth2Yandex" => &["clientSecret"],
+        "OAuth2Zoho" => &["clientSecret"],
+        "OAuth2Zoom" => &["clientSecret"],
+        "Oauth2DeviceAuthorization" => &["device_code"],
+        "Oauth2Token" => &["access_token", "id_token", "refresh_token"],
+        "PaymentAuthentication" => &["clientSecret"],
+        "PaymentMethod" => &["clientSecret"],
+        "Project" => &["ldapBindPassword", "smtpPassword"],
+        "QrToken" => &["secret"],
+        "ResourceToken" => &["secret"],
+        "Session" => &["providerAccessToken", "providerRefreshToken", "secret"],
+        "Token" => &["secret"],
+        "TokenSecret" => &["secret"],
+        "Transfer" => &["secret"],
+        "User" => &["password"],
+        "Webhook" => &["authPassword", "secret"],
+        _ => &[],
+    }
+}
+pub fn child_model(model: &str, key: &str) -> Option<&'static str> {
+    match (model, key) {
+        ("App", "secrets") => Some("AppSecret"),
+        ("AppKeyList", "keys") => Some("AppKey"),
+        ("AppSecretList", "secrets") => Some("AppSecret"),
+        ("AppsList", "apps") => Some("App"),
+        ("DedicatedDatabaseBranchList", "branches") => Some("DedicatedDatabaseBranch"),
+        ("DedicatedDatabaseList", "databases") => Some("DedicatedDatabase"),
+        ("Device", "sessions") => Some("Session"),
+        ("EstimationDeleteOrganization", "unpaidInvoices") => Some("Invoice"),
+        ("IdentityList", "identities") => Some("Identity"),
+        ("InvoiceList", "invoices") => Some("Invoice"),
+        ("KeyList", "keys") => Some("Key"),
+        ("PaymentMethodList", "paymentMethods") => Some("PaymentMethod"),
+        ("ProjectList", "projects") => Some("Project"),
+        ("ResourceTokenList", "tokens") => Some("ResourceToken"),
+        ("SessionList", "sessions") => Some("Session"),
+        ("TransferList", "transfers") => Some("Transfer"),
+        ("UserList", "users") => Some("User"),
+        ("WebhookList", "webhooks") => Some("Webhook"),
+        _ => None,
     }
 }

@@ -87,11 +87,21 @@ fn scalar(v: &V) -> String {
         .unwrap_or_else(|| v.to_string())
 }
 include!("../generated/models.rs");
-fn model<T: DeserializeOwned + serde::Serialize>(data: V) -> Response {
-    let result =
-        serde_json::from_value::<T>(data).map_err(|_| "Invalid Appwrite response model.")?;
+fn model<T: DeserializeOwned + serde::Serialize>(data: &V) -> Response {
+    let result = T::deserialize(data).map_err(|_| "Invalid Appwrite response model.")?;
     serde_json::to_value(result).map_err(|_| "Failed to serialize Appwrite result.".into())
 }
+fn selects_columns(arguments: &V) -> bool {
+    arguments["queries"].as_array().is_some_and(|queries| {
+        queries.iter().any(|q| match q {
+            V::String(s) => {
+                serde_json::from_str::<V>(s).is_ok_and(|query| query["method"] == "select")
+            }
+            _ => q["method"] == "select",
+        })
+    })
+}
+
 impl Account {
     pub fn configured(http: bool) -> Result<Self, String> {
         let var = |name| env::var(name).unwrap_or_default().trim().to_owned();
@@ -375,6 +385,19 @@ fn prepare(route: &Route, raw: &V) -> Response {
     Ok(values)
 }
 
+// A view can return a protocol result (elicitation or fallback warning).
+// Application columns named content or inputRequests must remain plain data.
+pub enum Execution {
+    Document(V),
+    Protocol(V),
+}
+impl Execution {
+    pub fn value(self) -> V {
+        match self {
+            Self::Document(v) | Self::Protocol(v) => v,
+        }
+    }
+}
 impl State {
     pub async fn validate(&self) -> Result<(), String> {
         for path in [
@@ -405,7 +428,7 @@ impl State {
         a: &V,
         params: &V,
         ctx: &Ctx,
-    ) -> Response {
+    ) -> Result<Execution, String> {
         let name = string(arg(a, "tool_name"));
         if name.is_empty() {
             return Err("tool_name is required.".into());
@@ -466,7 +489,7 @@ impl State {
             }
             msg.push_str(&format!("\nReason: {why}"));
             if let Some(form) = approval(ctx, params, msg)? {
-                return Ok(form);
+                return Ok(Execution::Protocol(form));
             }
         }
         if self.http {
@@ -518,7 +541,8 @@ impl State {
                     name,
                     send(acc.request(self, method, &path).query(&query)).await?,
                 )
-                .await;
+                .await
+                .map(Execution::Protocol);
         }
         let sdk = self.sdk_for(&acc.endpoint).await;
         let mut headers = std::collections::HashMap::<String, String>::new();
@@ -535,7 +559,7 @@ impl State {
         if acc.admin {
             headers.insert("x-appwrite-mode".into(), "admin".into());
         }
-        if let Some(token) = acc.bearer {
+        if let Some(token) = &acc.bearer {
             headers.insert("authorization".into(), format!("Bearer {token}"));
         }
         if write {
@@ -572,32 +596,67 @@ impl State {
                 }
             }
             _ => sdk.call(method, &path, headers, Some(fields)).await,
-        }
-        .map_err(|e| {
-            if e.code == 0 {
-                return "Appwrite request failed: connection or response error".to_owned();
+        };
+        let payload = match payload {
+            Ok(data) => data,
+            Err(e) => {
+                if let Some(lock) = &self.zero
+                    && let Some(message) = lock
+                        .lock()
+                        .await
+                        .explain(
+                            self,
+                            account.ok_or(NO_PROJECT)?,
+                            e.code,
+                            e.error_type.as_deref().unwrap_or_default(),
+                        )
+                        .await
+                {
+                    return Err(message);
+                }
+                if e.code == 0 {
+                    return Err("Appwrite request failed: connection or response error".into());
+                }
+                let kind = e
+                    .error_type
+                    .map(|t| format!(", type={t}"))
+                    .unwrap_or_default();
+                return Err(format!(
+                    "Appwrite request failed (code={}{kind}): {}",
+                    e.code,
+                    e.message
+                        .replace('\n', " ")
+                        .chars()
+                        .take(500)
+                        .collect::<String>()
+                ));
             }
-            let kind = e
-                .error_type
-                .map(|t| format!(", type={t}"))
-                .unwrap_or_default();
-            format!(
-                "Appwrite request failed (code={}{kind}): {}",
-                e.code,
-                e.message
-                    .replace('\n', " ")
-                    .chars()
-                    .take(500)
-                    .collect::<String>()
-            )
-        })?;
-        let mut payload = decode_model(name, payload)?;
-        if matches!(public, "appwrite_show" | "appwrite_view_write") {
-            result::redact(&mut payload, &self.secrets, &mut Default::default());
-            return Ok(payload);
+        };
+        // A successful HTTP exchange must stay successful even on SDK drift.
+        // Borrow for conversion so the original response is available on error.
+        let (mut payload, fallback) = if selects_columns(&values) {
+            (payload, false)
+        } else {
+            match decode_model(name, &payload) {
+                Ok(decoded) => (decoded, false),
+                Err(_) => (payload, true),
+            }
+        };
+        let view = matches!(public, "appwrite_show" | "appwrite_view_write");
+        let mut names = std::collections::BTreeSet::new();
+        if view || arg(a, "reveal_secrets") != true {
+            if fallback {
+                result::redact(&mut payload, result::Policy::Raw(&self.secrets), &mut names);
+            } else if let Some(model) = response_model(name) {
+                result::redact(&mut payload, result::Policy::Typed(model), &mut names);
+            }
         }
-        self.output(name, payload, arg(a, "reveal_secrets") == true, write)
-            .await
+        if view && !(write && fallback) {
+            return Ok(Execution::Document(payload));
+        }
+        Ok(Execution::Protocol(
+            self.output(name, payload, names, write, fallback).await,
+        ))
     }
     // Cloned SDK clients share configuration. Never install a caller's identity
     // on a pooled client, even temporarily.

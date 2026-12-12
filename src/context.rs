@@ -91,7 +91,7 @@ impl State {
         }
         let include = arg(a, "include_services").as_bool().unwrap_or(true);
         let samples = arg(a, "service_detail") == "samples";
-        let n = arg(a, "sample_limit").as_u64().unwrap_or(5).clamp(1, 20);
+        let n = arg(a, "sample_limit").as_u64().unwrap_or(5).clamp(1, 25);
         let detail = if samples { "samples" } else { "totals" };
         let mut result = json!({});
         if let Some(notice) = &self.notice {
@@ -149,9 +149,13 @@ impl State {
                     }
                     let acc = account.target(self, id, org, "").await?;
                     candidates.push((
-                        acc.get(self, "/project")
-                            .await
-                            .unwrap_or_else(|_| json!({"$id":id})),
+                        if env.is_empty() {
+                            acc.get(self, "/project")
+                                .await
+                                .unwrap_or_else(|_| json!({"$id":id}))
+                        } else {
+                            json!({"$id":id})
+                        },
                         org.into(),
                     ));
                 }
@@ -173,13 +177,24 @@ impl State {
         let count = candidates.len();
         let enabled = include && (!project.is_empty() || count <= 5);
         for (p, id) in candidates {
-            let p = api::decode_model("project_get", p.clone()).unwrap_or(p);
+            let project_id = string(&p["$id"]);
+            let scoped = if enabled || !self.http || !project.is_empty() {
+                Some(account.target(self, project_id, &id, env).await?)
+            } else {
+                None
+            };
+            let p = if self.http && !env.is_empty() {
+                let acc = scoped.as_ref().ok_or("Missing project for environment")?;
+                acc.get(self, "/project").await?
+            } else {
+                p
+            };
+            let p = api::decode_model("project_get", &p).unwrap_or(p);
             let mut summary = compact(&p);
             if !id.is_empty() {
                 summary["organizationId"] = json!(id);
             }
-            if enabled || !self.http || !project.is_empty() {
-                let acc = account.target(self, string(&p["$id"]), &id, env).await?;
+            if let Some(acc) = scoped {
                 if enabled {
                     summary["services"] = self.services(&acc, samples, n).await;
                 }

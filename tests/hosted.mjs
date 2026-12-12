@@ -47,6 +47,23 @@ const fixture=createServer(async(req,res)=>{
   if(path==="/v1/embeddings")return send({data:[{embedding:[1,...Array(1535).fill(0)]}]});
   if(path.startsWith("/v1/console/scopes/"))return send({scopes:[]});
   if(path.startsWith("/v1/projects/"))return send({region:"default"});
+  if(path==="/v1/account")return send({$id:"caller"});
+  if(path==="/v1/organizations")return send({teams:[{$id:"org"}]});
+  if(path==="/v1/organization/projects")return send({projects:[{$id:"a",name:"Parent"}]});
+  if(path==="/v1/project"){
+    assert.equal(req.headers["x-appwrite-environment"],"qa-a");
+    return send({$id:"a",name:"QA only"});
+  }
+  if(path==="/v1/project/environments"){
+    assert.equal(req.headers["x-appwrite-environment"],undefined);
+    return send({environments:[{$id:"qa-a",name:"QA"}]});
+  }
+  if(path==="/v1/teams"){
+    assert.equal(req.headers["x-appwrite-environment"],"qa-a");
+    const query=new URL(req.url,endpoint).searchParams.get("queries[0]");
+    assert.equal(JSON.parse(query).values[0],25);
+    return send({total:25,teams:Array.from({length:25},(_,i)=>({$id:String(i)}))});
+  }
   if(events&&path==="/v1/users")return send({total:0,users:[]});
   if(events&&path==="/v1/webhooks"){
     if(req.method==="GET")return send({webhooks:hook?[hook]:[]});
@@ -110,7 +127,8 @@ try{
    assert.deepEqual(catalog[0].delivery,["webhook","push"]);
    const method="events/stream";
    const name="users.user.created";
-   const stream=await fetch(base+"/",{method:"POST",headers:{authorization:"Bearer "+tokens.a,"content-type":"application/json",accept:"application/json, text/event-stream","mcp-method":method,"mcp-protocol-version":"2026-07-28"},signal:AbortSignal.timeout(10000),body:JSON.stringify({id:42,jsonrpc:"2.0",method,params:{name,arguments:{project_id:"a"}}})});
+   const subscribe=bearer=>fetch(base+"/",{method:"POST",headers:{authorization:"Bearer "+bearer,"content-type":"application/json",accept:"application/json, text/event-stream","mcp-method":method,"mcp-protocol-version":"2026-07-28"},signal:AbortSignal.timeout(10000),body:JSON.stringify({id:42,jsonrpc:"2.0",method,params:{name,arguments:{project_id:"a"}}})});
+   const stream=await subscribe(tokens.a);
    const reader=stream.body.getReader();
    const read=async()=>JSON.parse(new TextDecoder().decode((await reader.read()).value).trim().replace(/^data: */,""));
    assert.equal((await read()).method,"notifications/events/active");
@@ -128,6 +146,13 @@ try{
    await reader.cancel();
    for(let i=0;i<60&&hook;i++)await sleep(50);
    assert.equal(hook,undefined,"stream cleanup");
+   const expiring=await subscribe(token("a",{exp:Math.floor(Date.now()/1000)+58}));
+   const frames=(await expiring.text()).split(/\r?\n/).filter(s=>s.startsWith("data:")).map(s=>JSON.parse(s.slice(5)));
+   assert.equal(frames[0].method,"notifications/events/active");
+   assert.deepEqual(frames.slice(1),[{jsonrpc:"2.0",id:42,result:{_meta:{}}}]);
+   for(let i=0;i<60&&hook;i++)await sleep(50);
+   assert.equal(hook,undefined,"expired stream cleanup");
+   console.log("Clean final JSON-RPC response on token expiry passed");
    console.log("Signed ingress, event projection, Redis push and stream cancellation passed");
  }
  for(const bearer of ["",token("a",{aud:"different"}),token("a",{exp:1})]) assert.equal(await call("tools/list",{},bearer),401);
@@ -138,6 +163,16 @@ try{
   return call("tools/call",{name:"appwrite_call_tool",arguments:{tool_name:"storage_list_buckets",project_id:id,environment_id:"qa-"+id}},tokens[id]);
  }));
  assert.equal(reads,16);
+ if(!load){
+   const context=await call("tools/call",{name:"appwrite_get_context",arguments:{
+     project_id:"a",environment_id:"qa-a",service_detail:"samples",sample_limit:25}});
+   const [project]=JSON.parse(context.content[0].text).projects;
+   assert.equal(project.name,"QA only");
+   assert.equal(project.environmentId,"qa-a");
+   assert.equal(project.environments[0].$id,"qa-a");
+   assert.equal(project.services.teams.items.length,25);
+   console.log("Scoped project metadata, parent environments and 25 samples passed");
+ }
  if(load){
    const ticks=Number(execFileSync("getconf",["CLK_TCK"]));
    const read=name=>readFileSync("/proc/"+child.pid+"/"+name,"utf8");
