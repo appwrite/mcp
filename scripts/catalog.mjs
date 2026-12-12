@@ -108,9 +108,11 @@ function binding(route) {
   for (const [, k] of path.matchAll(/\{(\w+)\}/g)) paths[k] = resolve(k);
   for (const [, k] of body.matchAll(/params.insert\(\s*"(\w+)"/g))
     params[k] = resolve(k);
+  let uploadField;
   if (transport.endsWith("upload")) {
     const k = extract(/params,\s*"(\w+)"/);
     params[k] = resolve(k);
+    uploadField = k;
   }
   // Existing clients can still send the legacy image parameter.
   if (name === "sandboxes_create" && keys.has("image")) params.image = "image";
@@ -125,6 +127,7 @@ function binding(route) {
     binary: transport === "call_bytes",
     transport,
     multipart: body.includes("multipart/form-data"),
+    upload_field: uploadField,
   };
 }
 for (const mode of ["http", "stdio"]) {
@@ -176,7 +179,7 @@ for (const [, source] of sources("models")) {
     /#\[serde\(rename = "([^"]+)"\)\]\s*(?:#\[serde\([^\n]+\]\s*)*pub \w+: ([^,\n]+)/g,
   )) {
     const nested = type.match(/crate::models::(\w+)/)?.[1];
-    if (nested || type === "i64" || type === "u64") fields.push([key, nested]);
+    if (nested) fields.push([key, nested]);
   }
   if (fields.length) rules.set(model, fields);
 }
@@ -188,36 +191,11 @@ const cases = (m) =>
     .join(" | ");
 const lines = [
   "pub fn decode_model(tool: &str, data: &V) -> Response {",
-  "let mut value = match tool {",
+  "match tool {",
 ];
 for (const m of sorted(models))
-  lines.push(`${cases(m)} => model::<appwrite_console::models::${m}>(data)?,`);
-lines.push("_=>return Ok(data.clone()),", "};", "match tool {");
-for (const m of sorted(models))
-  if (rules.has(m)) lines.push(`${cases(m)} => numbers("${m}", &mut value),`);
-lines.push(
-  "_=>(),",
-  "}",
-  "Ok(value)",
-  "}",
-  "fn numbers(name:&str,v:&mut V){",
-  "if let Some(items)=v.as_array_mut(){for item in items {numbers(name,item)}return}",
-  "let Some(obj)=v.as_object_mut() else {return};",
-  "match name {",
-);
-for (const m of sorted(rules)) {
-  lines.push(`"${m}"=>{`);
-  for (const [key, nested] of rules.get(m)) {
-    const get = `if let Some(field)=obj.get_mut("${key}")`;
-    lines.push(
-      nested
-        ? `${get}{numbers("${nested}",field)}`
-        : `${get} && let Some(x)=field.as_f64(){*field=json!(x);}`,
-    );
-  }
-  lines.push("},");
-}
-lines.push("_=>(),", "}", "}");
+  lines.push(`${cases(m)} => model::<appwrite_console::models::${m}>(data),`);
+lines.push("_=>Ok(data.clone()),", "}", "}");
 assert.equal(checked.size, Object.keys(secrets).length);
 if (schemas) {
   for (const [name, definition] of schemas) {

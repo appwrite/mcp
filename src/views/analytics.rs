@@ -54,7 +54,7 @@ fn iso(d: DateTime<Utc>) -> String {
     d.to_rfc3339_opts(SecondsFormat::AutoSi, true)
 }
 fn n(row: &V, key: &str) -> i64 {
-    row[key].as_f64().unwrap_or_default() as i64
+    count_value(&row[key])
 }
 fn ratio(x: f64, y: f64) -> V {
     if y == 0.0 {
@@ -112,7 +112,9 @@ impl Window {
         for row in rows {
             if let Ok(date) = DateTime::parse_from_rfc3339(string(&row["date"])) {
                 let index = date.timestamp() / self.step - self.start.timestamp() / self.step;
-                if let Some(point) = points.get_mut(index as usize) {
+                if let Ok(index) = usize::try_from(index)
+                    && let Some(point) = points.get_mut(index)
+                {
                     *point = n(row, key)
                 }
             }
@@ -120,6 +122,19 @@ impl Window {
         json!(points)
     }
 }
+fn breakdown(dim: &str) -> V {
+    json!({"dimensions":[dim],"limit":10})
+}
+
+fn traffic() -> V {
+    json!({"dimensions":["trafficType"]})
+}
+fn filtered(f: &[V], attribute: &str, value: &str) -> Vec<V> {
+    let mut list = f.to_vec();
+    list.push(json!({"attribute":attribute,"method":"equal","values":[value]}));
+    list
+}
+
 impl View<'_> {
     async fn metrics(
         &self,
@@ -154,19 +169,19 @@ impl View<'_> {
         if !matches!(panel, "overview" | "agents" | "events") {
             return Err("panel must be one of: overview, agents, events.".into());
         }
-        let mut f = filters(&a["filters"])?;
+        let f = filters(&a["filters"])?;
         let end = Utc::now();
-        let start = DateTime::from_timestamp((end.timestamp() / step - count as i64 + 1) * step, 0)
-            .unwrap();
+        let start = DateTime::from_timestamp(
+            (end.timestamp() / step
+                - i64::try_from(count).map_err(|_| "Invalid analytics range")?
+                + 1)
+                * step,
+            0,
+        )
+        .ok_or("Invalid analytics window")?;
         let window = Window {
             start,
             end,
-            step,
-            count,
-        };
-        let prev = Window {
-            start: start - (end - start),
-            end: start,
             step,
             count,
         };
@@ -193,165 +208,10 @@ impl View<'_> {
                 .map(|i| iso(start + TimeDelta::seconds(i as i64 * step)))
                 .collect::<Vec<_>>()
         );
-        let breakdown = |dim: &str| json!({"dimensions":[dim],"limit":10});
-        let series = || json!({"interval":interval});
-        let traffic = || json!({"dimensions":["trafficType"]});
-        let filtered = |f: &[V], attribute: &str, value: &str| {
-            let mut list = f.to_vec();
-            list.push(json!({"attribute":attribute,"method":"equal","values":[value]}));
-            list
-        };
         match panel {
-            "agents" => {
-                f.retain(|v| v["attribute"] != "trafficType");
-                data["filters"] = json!(f);
-                let human = filtered(&f, "trafficType", "human");
-                let bot = filtered(&f, "trafficType", "bot");
-                let (both, h, b) = tokio::try_join!(
-                    self.metrics(&window, &f, traffic()),
-                    self.metrics(&window, &human, series()),
-                    self.metrics(&window, &bot, series())
-                )?;
-                data["totals"] = totals(&both, false);
-                data["split"] = split(&both);
-                data["series"] = json!({"humans":window.series(&h,"visitors"),"bots":window.series(&b,"visitors")});
-                let (categories, names, pages) = tokio::try_join!(
-                    self.metrics(&window, &bot, breakdown("botCategory")),
-                    self.metrics(&window, &bot, breakdown("botName")),
-                    self.metrics(&window, &bot, breakdown("page"))
-                )?;
-                for (field, key, records) in [
-                    ("categories", "botCategory", categories),
-                    ("agents", "botName", names),
-                    ("pages", "page", pages),
-                ] {
-                    data[field] = rows(
-                        &records,
-                        key,
-                        n(&data["split"]["bot"], "visitors"),
-                        "visitors",
-                    )
-                }
-                data["calls"] = json!(7);
-            }
-            "events" => {
-                let named = f
-                    .iter()
-                    .find(|v| v["attribute"] == "eventName")
-                    .map(|v| v["values"][0].clone());
-                f.retain(|v| v["attribute"] != "eventName");
-                let ranked = self
-                    .metrics(&window, &f, json!({"dimensions":["eventName"],"limit":25}))
-                    .await?;
-                let event = a["event"]
-                    .as_str()
-                    .or_else(|| named.as_ref()?.as_str())
-                    .or_else(|| {
-                        ranked
-                            .iter()
-                            .filter_map(|r| r["value"].as_str())
-                            .find(|v| !matches!(*v, "pageview" | "screen_view"))
-                    });
-                data["events"] = rows(&ranked, "eventName", 0, "events");
-                data["event"] = json!(event);
-                data["calls"] = json!(2);
-                data["totals"] = json!({"events":0,"visitors":0});
-                if let Some(event) = event {
-                    f = filtered(&f, "eventName", event);
-                    data["filters"] = json!(f);
-                    let (points, props) = tokio::try_join!(
-                        self.metrics(&window, &f, series()),
-                        self.metrics(&window, &f, breakdown("props"))
-                    )?;
-                    let key = a["prop"]
-                        .as_str()
-                        .or_else(|| props.first()?["value"].as_str());
-                    let row = ranked
-                        .iter()
-                        .find(|r| r["value"] == event)
-                        .unwrap_or(&V::Null);
-                    let values = if let Some(key) = key {
-                        self.metrics(
-                            &window,
-                            &f,
-                            json!({"dimensions":["props"],"prop_key":key,"limit":10}),
-                        )
-                        .await?
-                    } else {
-                        vec![]
-                    };
-                    data["totals"] = json!({"visitors":n(row,"visitors"),"events":n(row,"events"),"users":n(row,"users")});
-                    data["series"] = json!({"events":window.series(&points,"events")});
-                    data["props"] = rows(&props, "props", 0, "events");
-                    data["prop"] = json!(key);
-                    data["values"] = rows(&values, "props", n(row, "visitors"), "visitors");
-                    data["calls"] = json!(if key.is_some() { 5 } else { 4 });
-                }
-            }
-            _ => {
-                let mut dim = a["dimension"].as_str().unwrap_or("channel");
-                if !DIMENSIONS.split_whitespace().any(|k| k == dim) {
-                    return Err("Unknown analytics dimension.".into());
-                }
-                let sessions = !f.iter().any(|v| {
-                    let key = string(&v["attribute"]);
-                    matches!(key, "page" | "eventName" | "userId") || key.starts_with("props.")
-                });
-                let mut unavailable = vec![];
-                if matches!(dim, "entryPage" | "exitPage")
-                    && (!sessions || f.iter().any(|v| v["attribute"] == "trafficType"))
-                {
-                    let label = if dim == "entryPage" {
-                        "Entry pages"
-                    } else {
-                        "Exit pages"
-                    };
-                    unavailable.push(format!(
-                        "{label} can't be combined with the current filters; showing Pages."
-                    ));
-                    dim = "page";
-                }
-                let (both, points, earlier) = tokio::try_join!(
-                    self.metrics(&window, &f, traffic()),
-                    self.metrics(&window, &f, series()),
-                    self.metrics(&prev, &f, series())
-                )?;
-                let (current, prior, records) = tokio::try_join!(
-                    async {
-                        if sessions {
-                            self.metrics(&window, &f, json!({})).await
-                        } else {
-                            Ok(vec![])
-                        }
-                    },
-                    self.metrics(&prev, &f, if sessions { json!({}) } else { traffic() }),
-                    self.metrics(&window, &f, breakdown(dim))
-                )?;
-                let mut now = totals(if sessions { &current } else { &both }, sessions);
-                let mut before = totals(&prior, sessions);
-                if !sessions {
-                    unavailable.push("Visits, bounce rate and visit duration aren't available with a page, event, user or prop filter.".into());
-                    for (dst, src) in [(&mut now, &points), (&mut before, &earlier)] {
-                        dst["pageviews"] = json!(src.iter().map(|r| n(r, "pageviews")).sum::<i64>())
-                    }
-                } else if now["visits"].is_null() && n(&now, "visitors") > 0 {
-                    unavailable.push("Visits, bounce rate and visit duration aren't available for this range yet.".into())
-                }
-                data["unavailable"] = json!(unavailable);
-                for (key, value) in now.as_object().unwrap() {
-                    data["change"][key] = match (value.as_f64(), before[key].as_f64()) {
-                        (Some(a), Some(b)) => ratio(a - b, b),
-                        _ => V::Null,
-                    }
-                }
-                data["dimension"] = json!(dim);
-                data["series"] = json!({"visitors":window.series(&points,"visitors"),"pageviews":window.series(&points,"pageviews"),"previousVisitors":prev.series(&earlier,"visitors")});
-                data["split"] = split(&both);
-                data["breakdown"] = rows(&records, dim, n(&now, "visitors"), "visitors");
-                data["totals"] = now;
-                data["previous"] = before;
-                data["calls"] = json!(if sessions { 7 } else { 6 });
-            }
+            "agents" => self.agents(&window, f, &mut data).await?,
+            "events" => self.events(&window, f, &mut data).await?,
+            _ => self.overview(&window, f, &mut data).await?,
         }
         data["state"] = json!(if n(&data["totals"], "visitors") > 0
             || n(&data["totals"], "events") > 0
@@ -362,6 +222,182 @@ impl View<'_> {
             "quiet"
         });
         Ok(data)
+    }
+    async fn agents(&self, window: &Window, mut f: Vec<V>, data: &mut V) -> Result<(), String> {
+        f.retain(|v| v["attribute"] != "trafficType");
+        data["filters"] = json!(f);
+        let human = filtered(&f, "trafficType", "human");
+        let bot = filtered(&f, "trafficType", "bot");
+        let (both, h, b) = tokio::try_join!(
+            self.metrics(window, &f, traffic()),
+            self.metrics(window, &human, json!({"interval":data["interval"]})),
+            self.metrics(window, &bot, json!({"interval":data["interval"]}))
+        )?;
+        data["totals"] = totals(&both, false);
+        data["split"] = split(&both);
+        data["series"] =
+            json!({"humans":window.series(&h,"visitors"),"bots":window.series(&b,"visitors")});
+        let (categories, names, pages) = tokio::try_join!(
+            self.metrics(window, &bot, breakdown("botCategory")),
+            self.metrics(window, &bot, breakdown("botName")),
+            self.metrics(window, &bot, breakdown("page"))
+        )?;
+        for (field, key, records) in [
+            ("categories", "botCategory", categories),
+            ("agents", "botName", names),
+            ("pages", "page", pages),
+        ] {
+            data[field] = rows(
+                &records,
+                key,
+                n(&data["split"]["bot"], "visitors"),
+                "visitors",
+            )
+        }
+        data["calls"] = json!(7);
+
+        Ok(())
+    }
+
+    async fn events(&self, window: &Window, mut f: Vec<V>, data: &mut V) -> Result<(), String> {
+        let a = self.args;
+        let named = f
+            .iter()
+            .find(|v| v["attribute"] == "eventName")
+            .map(|v| v["values"][0].clone());
+        f.retain(|v| v["attribute"] != "eventName");
+        let ranked = self
+            .metrics(window, &f, json!({"dimensions":["eventName"],"limit":25}))
+            .await?;
+        let event = a["event"]
+            .as_str()
+            .or_else(|| named.as_ref()?.as_str())
+            .or_else(|| {
+                ranked
+                    .iter()
+                    .filter_map(|r| r["value"].as_str())
+                    .find(|v| !matches!(*v, "pageview" | "screen_view"))
+            });
+        data["events"] = rows(&ranked, "eventName", 0, "events");
+        data["event"] = json!(event);
+        data["calls"] = json!(2);
+        data["totals"] = json!({"events":0,"visitors":0});
+        if let Some(event) = event {
+            f = filtered(&f, "eventName", event);
+            data["filters"] = json!(f);
+            let (points, props) = tokio::try_join!(
+                self.metrics(window, &f, json!({"interval":data["interval"]})),
+                self.metrics(window, &f, breakdown("props"))
+            )?;
+            let key = a["prop"]
+                .as_str()
+                .or_else(|| props.first()?["value"].as_str());
+            let row = ranked
+                .iter()
+                .find(|r| r["value"] == event)
+                .unwrap_or(&V::Null);
+            let values = if let Some(key) = key {
+                self.metrics(
+                    window,
+                    &f,
+                    json!({"dimensions":["props"],"prop_key":key,"limit":10}),
+                )
+                .await?
+            } else {
+                vec![]
+            };
+            data["totals"] = json!({"visitors":n(row,"visitors"),"events":n(row,"events"),"users":n(row,"users")});
+            data["series"] = json!({"events":window.series(&points,"events")});
+            data["props"] = rows(&props, "props", 0, "events");
+            data["prop"] = json!(key);
+            data["values"] = rows(&values, "props", n(row, "visitors"), "visitors");
+            data["calls"] = json!(if key.is_some() { 5 } else { 4 });
+        }
+
+        Ok(())
+    }
+
+    async fn overview(&self, window: &Window, f: Vec<V>, data: &mut V) -> Result<(), String> {
+        let a = self.args;
+        let Window {
+            start,
+            end,
+            step,
+            count,
+        } = *window;
+        let prev = Window {
+            start: start - (end - start),
+            end: start,
+            step,
+            count,
+        };
+        let mut dim = a["dimension"].as_str().unwrap_or("channel");
+        if !DIMENSIONS.split_whitespace().any(|k| k == dim) {
+            return Err("Unknown analytics dimension.".into());
+        }
+        let sessions = !f.iter().any(|v| {
+            let key = string(&v["attribute"]);
+            matches!(key, "page" | "eventName" | "userId") || key.starts_with("props.")
+        });
+        let mut unavailable = vec![];
+        if matches!(dim, "entryPage" | "exitPage")
+            && (!sessions || f.iter().any(|v| v["attribute"] == "trafficType"))
+        {
+            let label = if dim == "entryPage" {
+                "Entry pages"
+            } else {
+                "Exit pages"
+            };
+            unavailable.push(format!(
+                "{label} can't be combined with the current filters; showing Pages."
+            ));
+            dim = "page";
+        }
+        let (both, points, earlier) = tokio::try_join!(
+            self.metrics(window, &f, traffic()),
+            self.metrics(window, &f, json!({"interval":data["interval"]})),
+            self.metrics(&prev, &f, json!({"interval":data["interval"]}))
+        )?;
+        let (current, prior, records) = tokio::try_join!(
+            async {
+                if sessions {
+                    self.metrics(window, &f, json!({})).await
+                } else {
+                    Ok(vec![])
+                }
+            },
+            self.metrics(&prev, &f, if sessions { json!({}) } else { traffic() }),
+            self.metrics(window, &f, breakdown(dim))
+        )?;
+        let mut now = totals(if sessions { &current } else { &both }, sessions);
+        let mut before = totals(&prior, sessions);
+        if !sessions {
+            unavailable.push("Visits, bounce rate and visit duration aren't available with a page, event, user or prop filter.".into());
+            for (dst, src) in [(&mut now, &points), (&mut before, &earlier)] {
+                dst["pageviews"] = json!(src.iter().map(|r| n(r, "pageviews")).sum::<i64>())
+            }
+        } else if now["visits"].is_null() && n(&now, "visitors") > 0 {
+            unavailable.push(
+                "Visits, bounce rate and visit duration aren't available for this range yet."
+                    .into(),
+            )
+        }
+        data["unavailable"] = json!(unavailable);
+        for (key, value) in now.as_object().ok_or("Invalid analytics totals")? {
+            data["change"][key] = match (value.as_f64(), before[key].as_f64()) {
+                (Some(a), Some(b)) => ratio(a - b, b),
+                _ => V::Null,
+            }
+        }
+        data["dimension"] = json!(dim);
+        data["series"] = json!({"visitors":window.series(&points,"visitors"),"pageviews":window.series(&points,"pageviews"),"previousVisitors":prev.series(&earlier,"visitors")});
+        data["split"] = split(&both);
+        data["breakdown"] = rows(&records, dim, n(&now, "visitors"), "visitors");
+        data["totals"] = now;
+        data["previous"] = before;
+        data["calls"] = json!(if sessions { 7 } else { 6 });
+
+        Ok(())
     }
 }
 pub(super) fn summary(data: &V) -> String {

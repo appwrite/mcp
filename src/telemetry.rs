@@ -1,4 +1,4 @@
-//! Hosted-only OTLP metrics. User inputs never become unbounded labels.
+//! Hosted-only OTLP metrics and Sentry error reporting. User inputs never become unbounded labels.
 use super::*;
 use axum::{extract::Request, middleware::Next, response::Response as HttpResponse};
 use opentelemetry::{
@@ -12,6 +12,52 @@ use std::{
     time::Instant,
 };
 use sysinfo::{ProcessesToUpdate, System};
+pub fn init_sentry(version: &str) -> Option<sentry::ClientInitGuard> {
+    let raw = env::var("SENTRY_DSN").ok()?;
+    if raw.trim().is_empty() {
+        return None;
+    }
+    let Ok(dsn) = raw.parse() else {
+        eprintln!("Sentry disabled: invalid SENTRY_DSN");
+        return None;
+    };
+    let mut options = sentry::ClientOptions::new()
+        .release(env::var("SENTRY_RELEASE").unwrap_or_else(|_| version.to_owned()));
+    options.dsn = Some(dsn);
+    options.environment = env::var("SENTRY_ENVIRONMENT").ok().map(Into::into);
+    Some(sentry::init(options))
+}
+
+// Report only bounded metadata. Request arguments and upstream messages can contain user data.
+pub fn report_failure(code: u16) {
+    if code == 0 || code >= 500 {
+        sentry::with_scope(
+            |scope| {
+                scope.set_tag("appwrite.error_code", code.to_string());
+                scope.set_tag(
+                    "mcp.error_category",
+                    if code == 0 {
+                        "connection"
+                    } else {
+                        "appwrite_5xx"
+                    },
+                );
+            },
+            || sentry::capture_message("Appwrite request failed", sentry::Level::Error),
+        );
+    }
+}
+
+pub fn report_model_drift(tool: &str) {
+    sentry::with_scope(
+        |scope| {
+            scope.set_tag("mcp.tool", tool);
+            scope.set_tag("mcp.error_category", "sdk_validation");
+        },
+        || sentry::capture_message("Unexpected Appwrite response model", sentry::Level::Warning),
+    );
+}
+
 type Counters = HashMap<&'static str, Counter<u64>>;
 type Histograms = HashMap<&'static str, Histogram<f64>>;
 static METRICS: OnceLock<Metrics> = OnceLock::new();

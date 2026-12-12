@@ -198,6 +198,10 @@ impl State {
             "image/gif"
         } else if data.get(8..12) == Some(b"WEBP") {
             "image/webp"
+        } else if data.starts_with(b"PK\x03\x04") {
+            "application/zip"
+        } else if data.starts_with(b"\x1f\x8b") {
+            "application/gzip"
         } else if data.starts_with(b"%PDF-") {
             "application/pdf"
         } else {

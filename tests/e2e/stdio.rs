@@ -396,3 +396,97 @@ async fn zero_expiry_claim_and_confirmed_removal() {
     assert_eq!(text(&result), claim);
     session.finish().await;
 }
+
+#[tokio::test]
+async fn argument_aliases_integer_precision_and_archive_types() {
+    let api = MockServer::start().await;
+    Mock::given(path("/v1/tablesdb"))
+        .respond_with(ok(json!({})))
+        .mount(&api)
+        .await;
+    Mock::given(path("/v1/storage/buckets/album"))
+        .respond_with(ok(json!({"$id":"album"})))
+        .expect(2)
+        .mount(&api)
+        .await;
+    let size = 9_007_199_254_740_993_u64;
+    Mock::given(path("/v1/storage/buckets/album/files/file"))
+        .respond_with(ok(
+            json!({"$id":"file","sizeOriginal":size,"chunksTotal":3}),
+        ))
+        .mount(&api)
+        .await;
+    let mut cmd = server(&format!("{}/v1", api.uri()));
+    cmd.env("APPWRITE_PROJECT_ID", "fixture-project")
+        .env("APPWRITE_API_KEY", "fixture")
+        .env("APPWRITE_ENVIRONMENT_ID", "qa");
+    let mut session = Session::start(cmd).await;
+    for args in [
+        json!({"bucketID":"album"}),
+        json!({"bucketId":"album","bucket_id":"album"}),
+    ] {
+        assert_eq!(
+            session.read("storage_get_bucket", args, false).await["$id"],
+            "album"
+        );
+    }
+    let conflict = session
+        .call(
+            "call_tool",
+            json!({"tool_name":"storage_get_bucket",
+        "arguments":{"bucketId":"album","bucket_id":"other"}}),
+        )
+        .await;
+    assert_eq!(conflict["isError"], true);
+    assert!(text(&conflict).contains("Conflicting"));
+    let file = session
+        .read(
+            "storage_get_file",
+            json!({"bucket_id":"album","file_id":"file"}),
+            false,
+        )
+        .await;
+    assert_eq!(file["sizeOriginal"].as_u64(), Some(size));
+    assert_eq!(file["chunksTotal"].as_u64(), Some(3));
+
+    for (id, magic) in [
+        ("zip", b"PK\x03\x04".as_slice()),
+        ("gzip", b"\x1f\x8b".as_slice()),
+    ] {
+        Mock::given(path(format!(
+            "/v1/storage/buckets/album/files/{id}/download"
+        )))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(magic))
+        .expect(1)
+        .mount(&api)
+        .await;
+        let result = session
+            .call(
+                "call_tool",
+                json!({"tool_name":"storage_get_file_download",
+            "arguments":{"bucket_id":"album","file_id":id}}),
+            )
+            .await;
+        let uri = text(&result)
+            .split_once("stored at ")
+            .unwrap()
+            .1
+            .split_once(". Content")
+            .unwrap()
+            .0;
+        let stored = session.request("resources/read", json!({"uri":uri})).await;
+        let content: V =
+            serde_json::from_str(stored["contents"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            content[0]["resource"]["mimeType"],
+            format!("application/{id}")
+        );
+    }
+    session.finish().await;
+    for request in authenticated_requests(&api).await {
+        assert_eq!(request.headers["x-appwrite-environment"], "qa");
+    }
+}
+
+#[path = "../integration/storage.rs"]
+mod storage;

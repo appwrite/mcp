@@ -2,6 +2,14 @@
 mod analytics;
 use super::*;
 use chrono::{DateTime, Utc};
+// Count metrics arrive as integers or floating-point values in older responses.
+fn count_value(value: &V) -> i64 {
+    value.as_i64().unwrap_or_else(|| {
+        #[allow(clippy::cast_possible_truncation)] // Fractional counts truncate toward zero.
+        let count = value.as_f64().unwrap_or_default() as i64;
+        count
+    })
+}
 fn items(v: &V) -> &[V] {
     v.as_array().map(Vec::as_slice).unwrap_or_default()
 }
@@ -327,10 +335,10 @@ impl View<'_> {
         let times = (0..count)
             .map(|i| {
                 DateTime::from_timestamp(start + i * step, 0)
-                    .unwrap()
-                    .to_rfc3339()
+                    .map(|time| time.to_rfc3339())
+                    .ok_or("Invalid usage window")
             })
-            .collect::<Vec<_>>();
+            .collect::<Result<Vec<_>, _>>()?;
         let mut data = json!({"range":range,"interval":interval,"times":times,"series":{},"totals":{},"resources":{}});
         let events = [
             ("requests", "network.requests"),
@@ -355,7 +363,7 @@ impl View<'_> {
         ] {
             let result=self.read(tool,json!({"metrics":metrics.iter().map(|m|m.1).collect::<Vec<_>>(),"interval":interval,"start_at":times[0],"order_by":"time","order_dir":"asc"})).await?;
             for &(key, metric) in metrics {
-                let mut values = vec![0i64; count as usize];
+                let mut values = vec![0i64; times.len()];
                 let mut latest = None;
                 for p in items(&result["metrics"])
                     .iter()
@@ -365,14 +373,15 @@ impl View<'_> {
                     let Ok(t) = DateTime::parse_from_rfc3339(string(&p["time"])) else {
                         continue;
                     };
-                    let value = p["value"].as_f64().unwrap_or(0.) as i64;
+                    let value = count_value(&p["value"]);
                     if latest.is_none_or(|(time, _)| time < t) {
                         latest = Some((t, value));
                     }
                     let elapsed = t.timestamp() - start;
                     if elapsed >= 0
                         && elapsed % step == 0
-                        && let Some(n) = values.get_mut((elapsed / step) as usize)
+                        && let Ok(index) = usize::try_from(elapsed / step)
+                        && let Some(n) = values.get_mut(index)
                     {
                         *n += value;
                     }

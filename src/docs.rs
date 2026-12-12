@@ -56,9 +56,10 @@ impl Index {
         };
         let mut meta: V = serde_json::from_slice(&read("meta.json")?)?;
         let pages: Vec<V> = serde_json::from_value(meta["pages"].take())?;
-        let ids = numbers(read("chunk_page.npy")?, "<i4", |b| {
-            i32::from_le_bytes(b) as usize
-        })?;
+        let ids = numbers(read("chunk_page.npy")?, "<i4", i32::from_le_bytes)?
+            .into_iter()
+            .map(usize::try_from)
+            .collect::<Result<Vec<_>, _>>()?;
         let vectors = numbers(read("vectors.npy")?, "<f4", f32::from_le_bytes)?;
         if ids.is_empty()
             || ids.iter().any(|id| *id >= pages.len())

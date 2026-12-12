@@ -17,7 +17,8 @@ fn forbidden() -> Error {
 }
 const RESOURCE_MISSING: &str = "The subscribed resource no longer exists.";
 const WEBHOOK_MISSING: &str = "The subscription webhook no longer exists.";
-const LEASE: Duration = Duration::from_secs(300);
+const LEASE_MS: i64 = 300_000;
+const LEASE: Duration = Duration::from_millis(LEASE_MS.cast_unsigned());
 const RENEW: Duration = Duration::from_secs(120);
 const RETRY: Duration = Duration::from_secs(15);
 fn upstream(status: u16, missing: &str) -> Error {
@@ -85,10 +86,10 @@ async fn maintain<F: Future<Output = Result<()>>>(
     }
 }
 
-fn timestamp(ms: i64) -> String {
+fn timestamp(ms: i64) -> Result<String> {
     chrono::DateTime::from_timestamp_millis(ms)
-        .unwrap()
-        .to_rfc3339_opts(SecondsFormat::Millis, true)
+        .map(|date| date.to_rfc3339_opts(SecondsFormat::Millis, true))
+        .ok_or_else(|| bad("Invalid lease timestamp"))
 }
 static LABEL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^MCP events( push)? \| ([^|]+) \| until (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ) \| owner ([a-zA-Z0-9_-]{8})$").unwrap()
@@ -103,7 +104,10 @@ fn validate(p: &V) -> Result<&'static V> {
     let args = p["arguments"]
         .as_object()
         .ok_or_else(|| bad("arguments is required"))?;
-    for key in schema["required"].as_array().unwrap() {
+    for key in schema["required"]
+        .as_array()
+        .ok_or_else(|| internal("Missing event schema".into()))?
+    {
         if !ID.is_match(string(&p["arguments"][string(key)])) {
             return Err(bad(&format!("Invalid {}", string(key))));
         }
@@ -287,7 +291,7 @@ impl Subscription {
         let name = string(&self.params["name"]);
         let a = &self.params["arguments"];
         let expires = Utc::now().timestamp_millis() + ttl;
-        let refresh = timestamp(expires - ttl / 10);
+        let refresh = timestamp(expires - ttl / 10)?;
         let context = json!({"server":self.events.public,"tenant":a["project_id"],"resource":id});
         let d = &self.params["delivery"];
         let delivery = if self.push {
@@ -295,7 +299,7 @@ impl Subscription {
         } else {
             json!({"mode":"webhook","url":d["url"],"secret":d["secret"]})
         };
-        let record = json!({"version":1,"id":id,"principal":self.owner,"event":{"name":name,"arguments":a},"delivery":delivery,"lease":{"expiresAt":timestamp(expires),"refreshBefore":refresh},"extensions":{}});
+        let record = json!({"version":1,"id":id,"principal":self.owner,"event":{"name":name,"arguments":a},"delivery":delivery,"lease":{"expiresAt":timestamp(expires)?,"refreshBefore":refresh},"extensions":{}});
         let password = key.seal(&context, &record).map_err(internal)?;
         let exists = self.prepare().await?;
         if renew && !exists {
@@ -308,7 +312,7 @@ impl Subscription {
             delivery::verify(&record).await.map_err(|e| (-32015, e))?
         }
         let until = chrono::DateTime::from_timestamp((expires + 999) / 1000, 0)
-            .unwrap()
+            .ok_or_else(|| bad("Invalid lease expiry"))?
             .to_rfc3339_opts(SecondsFormat::Secs, true);
         let label = format!(
             "MCP events{} | {name} | until {until} | owner {}",
@@ -419,7 +423,7 @@ async fn open(events: Arc<Events>, user: &auth::Verified, p: &V, id: &V) -> Resu
         let init = async {
             let c = connect().await?;
             let issued = Instant::now();
-            sub.save(LEASE.as_millis() as i64, false).await?;
+            sub.save(LEASE_MS, false).await?;
             Ok::<_, Error>((c, issued))
         };
         let start = timeout(Duration::from_secs(30), init)
@@ -477,13 +481,16 @@ async fn open(events: Arc<Events>, user: &auth::Verified, p: &V, id: &V) -> Resu
                         }
                     }
                 };
-                let remaining = (expires - Utc::now().timestamp() - 60).max(0) as u64;
+                let remaining = expires
+                    .saturating_sub(Utc::now().timestamp() + 60)
+                    .max(0)
+                    .cast_unsigned();
                 tokio::select! {
                     biased;
                     _=tx.closed()=>{},
                     _=listen=>{},
                     _=sleep(Duration::from_secs(remaining))=>{},
-                    _=maintain(issued,|| async {sub.save(LEASE.as_millis() as i64,true).await.map(|_|())},notify)=>{},
+                    _=maintain(issued,|| async {sub.save(LEASE_MS,true).await.map(|_|())},notify)=>{},
                     _=heartbeat=>{},
                 }
             }

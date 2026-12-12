@@ -29,9 +29,10 @@ jsonwebtoken = {version="9"}
 zip = {version="4",default-features=false,features=["deflate"]}
 percent-encoding = {version="2"}
 rmcp = { version = "=3.13.0", default-features = false, features = ["server", "transport-io", "transport-streamable-http-server"] }
-tokio = { version = "1", features = ["rt-multi-thread","macros","sync","fs"] }
+tokio = { version = "1", features = ["rt-multi-thread","macros","sync","fs","signal"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 serde = {version="1",features=["derive"]}
+sentry = { version = "=0.49.6", default-features = false, features = ["reqwest", "rustls"] }
 
 [dev-dependencies]
 aws-lc-rs = "1"

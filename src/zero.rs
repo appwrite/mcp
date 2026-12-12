@@ -229,8 +229,9 @@ impl Zero {
         self.listener = Some(tokio::spawn(async move {
             let _ = axum::serve(listener, router).await;
         }));
+        let manifest = m.as_object_mut().ok_or("Incomplete Zero manifest")?;
         for key in ["secret", "claimUrl", "accessToken"] {
-            m.as_object_mut().unwrap().remove(key);
+            manifest.remove(key);
         }
         m["claimLink"] = json!(self.claim);
         m["previewLink"] = json!(format!("http://{addr}/preview/{token}/<domain>"));

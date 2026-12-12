@@ -44,6 +44,21 @@ impl Fixture {
             "/v1/account" => ok(json!({"$id":"caller"})),
             "/v1/organizations" => ok(json!({"teams":[{"$id":"org"}]})),
             "/v1/organization/projects" => ok(json!({"projects":[{"$id":"a","name":"Parent"}]})),
+            "/v1/project"
+                if r.headers
+                    .get("x-appwrite-environment")
+                    .is_some_and(|v| v == "unavailable") =>
+            {
+                ResponseTemplate::new(503)
+                    .set_body_json(json!({"message":"temporarily unavailable"}))
+            }
+            "/v1/project" if r.headers["x-appwrite-project"] == "unlisted" => {
+                ok(json!({"$id":"unlisted","name":"Direct lookup"}))
+            }
+            "/v1/storage/buckets/offline" => ResponseTemplate::new(503).set_body_json(
+                json!({"code":503,"message":"fixture-private-detail","type":"general_unknown"}),
+            ),
+            "/api/1/envelope/" => ok(json!({})),
             "/v1/project" => ok(json!({"$id":"a","name":"QA only"})),
             "/v1/project/environments" => ok(json!({"environments":[{"$id":"qa-a","name":"QA"}]})),
             "/v1/teams" => ok(json!({"total":25,"teams":teams})),

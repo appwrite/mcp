@@ -1,8 +1,9 @@
 //! Map operator calls onto the generated Console API descriptors.
 use super::*;
-use catalog::Route;
+use catalog::{Route, Transport};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use reqwest::{Method, RequestBuilder};
+use std::collections::HashMap;
 
 // Region routing is global per project. No token, project document or authorization
 // decision is cached. Appwrite still checks the caller on every data request.
@@ -148,6 +149,26 @@ impl Account {
             ..Self::default()
         })
     }
+    fn headers(&self) -> HashMap<String, String> {
+        let mut headers = HashMap::from([("x-appwrite-project".into(), self.project.clone())]);
+        if let Some(token) = &self.bearer {
+            headers.insert("authorization".into(), format!("Bearer {token}"));
+        } else if !self.key.is_empty() {
+            headers.insert("x-appwrite-key".into(), self.key.clone());
+        }
+        for (name, value) in [
+            ("organization", &self.organization),
+            ("environment", &self.environment),
+        ] {
+            if !value.is_empty() {
+                headers.insert(format!("x-appwrite-{name}"), value.clone());
+            }
+        }
+        if self.admin {
+            headers.insert("x-appwrite-mode".into(), "admin".into());
+        }
+        headers
+    }
     pub fn request(&self, s: &State, method: Method, path: &str) -> RequestBuilder {
         let mut r = s
             .client
@@ -157,23 +178,9 @@ impl Account {
                 "user-agent",
                 format!("AppwriteMCP/{}", s.info.server_info.version),
             )
-            .header("x-appwrite-response-format", "2.8.0")
-            .header("x-appwrite-project", &self.project);
-        if let Some(t) = &self.bearer {
-            r = r.bearer_auth(t)
-        } else if !self.key.is_empty() {
-            r = r.header("x-appwrite-key", &self.key)
-        }
-        for (k, v) in [
-            ("organization", &self.organization),
-            ("environment", &self.environment),
-        ] {
-            if !v.is_empty() {
-                r = r.header(format!("x-appwrite-{k}"), v);
-            }
-        }
-        if self.admin {
-            r = r.header("x-appwrite-mode", "admin");
+            .header("x-appwrite-response-format", "2.8.0");
+        for (name, value) in self.headers() {
+            r = r.header(name, value);
         }
         r
     }
@@ -314,6 +321,38 @@ pub fn approval(ctx: &Ctx, params: &V, message: String) -> Result<Option<V>, Str
         _=>Err("The user did not approve this change, so it was not made. Do not retry it unless they ask again.".into())
     }
 }
+fn approval_message(r: &Route, a: &V, raw: &V, why: &str) -> String {
+    let mut msg = format!("Allow {}?", r.name);
+    for (label, val) in [
+        ("Organization", string(arg(a, "organization_id"))),
+        ("Project", string(arg(a, "project_id"))),
+        ("Environment", string(arg(a, "environment_id"))),
+    ] {
+        if !val.is_empty() {
+            msg.push_str(&format!("\n{label}: {val}"));
+        }
+    }
+    if let Some(args) = raw.as_object().filter(|args| !args.is_empty()) {
+        let args = args
+            .iter()
+            .map(|(k, v)| format!("{}: {v}", json!(k)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let full = format!("{{{args}}}");
+        let tail = if full.chars().count() > 500 {
+            "…"
+        } else {
+            ""
+        };
+        msg.push_str(&format!(
+            "\nArguments: {}{tail}",
+            full.chars().take(500).collect::<String>()
+        ));
+    }
+    msg.push_str(&format!("\nReason: {why}"));
+    msg
+}
+
 fn reason<'a>(a: &'a V, r: &Route) -> Result<&'a str, String> {
     let reason = string(&a["reason"]).trim();
     if reason.is_empty() {
@@ -372,22 +411,41 @@ fn arguments(a: &V) -> Response {
     }
     Ok(raw)
 }
+fn argument_key(name: &str) -> String {
+    // Split before a capital at a word boundary, keeping acronyms like ID together.
+    let mut key = String::new();
+    let mut chars = name.trim_start_matches('$').chars().peekable();
+    let mut prev = '_';
+    while let Some(c) = chars.next() {
+        if matches!(c, '-' | '_' | ' ' | '.') {
+            prev = '_';
+            continue;
+        }
+        if !key.is_empty()
+            && (prev == '_'
+                || c.is_ascii_uppercase()
+                    && (prev.is_ascii_lowercase()
+                        || prev.is_ascii_digit()
+                        || chars.peek().is_some_and(char::is_ascii_lowercase)))
+        {
+            key.push('_');
+        }
+        key.push(c.to_ascii_lowercase());
+        prev = c;
+    }
+    key
+}
 fn prepare(route: &Route, raw: &V) -> Response {
     let mut values = json!({});
     let props = route.schema["properties"]
         .as_object()
         .ok_or("Invalid tool schema")?;
     for (name, v) in raw.as_object().ok_or("Expected arguments object")? {
-        let mut key = String::new();
-        for c in name.chars() {
-            if c.is_ascii_uppercase() && !key.is_empty() {
-                key.push('_')
-            }
-            key.push(c.to_ascii_lowercase())
-        }
-        if props.contains_key(name) {
-            key = name.clone()
-        }
+        let mut key = if props.contains_key(name) {
+            name.clone()
+        } else {
+            argument_key(name)
+        };
         if key == "id" && !props.contains_key("id") {
             let ids = props
                 .keys()
@@ -400,8 +458,11 @@ fn prepare(route: &Route, raw: &V) -> Response {
         let schema = props
             .get(&key)
             .ok_or_else(|| format!("Unsupported arguments for {}: {name}.", route.name))?;
-        if values.get(&key).is_some() {
-            return Err(format!("Duplicate argument: {key}"));
+        if let Some(existing) = values.get(&key) {
+            if existing == v {
+                continue;
+            }
+            return Err(format!("Conflicting values provided for '{key}'."));
         }
         if let Some(choices) = schema["enum"].as_array()
             && !choices.contains(v)
@@ -439,6 +500,54 @@ impl Execution {
         }
     }
 }
+struct BoundRequest {
+    method: Method,
+    path: String,
+    fields: HashMap<String, V>,
+}
+
+impl BoundRequest {
+    fn new(r: &Route, acc: &Account, values: &V) -> Result<Self, String> {
+        let mut path = r.path.clone();
+        for (token, key) in &r.paths {
+            let value = if key == "$project" {
+                acc.project.clone()
+            } else {
+                scalar(&values[key])
+            };
+            path = path.replace(&format!("{{{token}}}"), &segment(&value)?);
+        }
+        let fields = r
+            .params
+            .iter()
+            .filter(|(_, key)| !values[*key].is_null())
+            .map(|(wire, key)| (wire.clone(), values[key].clone()))
+            .collect();
+        let method = Method::from_bytes(r.method.as_bytes()).map_err(|_| "Invalid method")?;
+        Ok(Self {
+            method,
+            path,
+            fields,
+        })
+    }
+
+    fn download(self, account: &Account, state: &State) -> RequestBuilder {
+        let mut query = vec![];
+        for (key, value) in self.fields {
+            if let Some(items) = value.as_array() {
+                for (n, item) in items.iter().enumerate() {
+                    query.push((format!("{key}[{n}]"), scalar(item)));
+                }
+            } else {
+                query.push((key, scalar(&value)))
+            }
+        }
+        account
+            .request(state, self.method, &self.path)
+            .query(&query)
+    }
+}
+
 pub enum OperatorError {
     Ordinary(String),
     ZeroRecovery(String),
@@ -475,6 +584,9 @@ impl State {
                 .await
         {
             return OperatorError::ZeroRecovery(message);
+        }
+        if self.http {
+            telemetry::report_failure(failure.code);
         }
         OperatorError::Ordinary(failure.format())
     }
@@ -538,41 +650,6 @@ impl State {
         let org = string(arg(a, "organization_id"));
         let environment = string(arg(a, "environment_id"));
         let raw = arguments(a)?;
-        if write && r.approval {
-            let mut msg = format!("Allow {name}?");
-            for (label, val) in [
-                ("Organization", org),
-                ("Project", project),
-                ("Environment", environment),
-            ] {
-                if !val.is_empty() {
-                    msg.push_str(&format!("\n{label}: {val}"));
-                }
-            }
-            if raw != json!({}) {
-                let args = raw
-                    .as_object()
-                    .unwrap()
-                    .iter()
-                    .map(|(k, v)| format!("{}: {v}", json!(k)))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let full = format!("{{{args}}}");
-                let tail = if full.chars().count() > 500 {
-                    "…"
-                } else {
-                    ""
-                };
-                msg.push_str(&format!(
-                    "\nArguments: {}{tail}",
-                    full.chars().take(500).collect::<String>()
-                ));
-            }
-            msg.push_str(&format!("\nReason: {why}"));
-            if let Some(form) = approval(ctx, params, msg)? {
-                return Ok(Execution::Protocol(form));
-            }
-        }
         if self.http {
             for (scope, id) in [("project", project), ("organization", org)] {
                 if r.scope == scope && id.is_empty() {
@@ -584,39 +661,17 @@ impl State {
             }
         }
         let values = prepare(r, &raw)?;
+        if write && r.approval {
+            let msg = approval_message(r, a, &values, why);
+            if let Some(form) = approval(ctx, params, msg)? {
+                return Ok(Execution::Protocol(form));
+            }
+        }
         let account = account.ok_or(NO_PROJECT)?;
         let acc = account.target(self, project, org, environment).await?;
-        let mut path = r.path.clone();
-        for (token, key) in &r.paths {
-            let value = if key == "$project" {
-                acc.project.clone()
-            } else {
-                scalar(&values[key])
-            };
-            path = path.replace(&format!("{{{token}}}"), &segment(&value)?);
-        }
-        let mut body = json!({});
-        for (wire, key) in &r.params {
-            if !values[key].is_null() {
-                body[wire] = values[key].clone();
-            }
-        }
-        let method = Method::from_bytes(r.method.as_bytes()).map_err(|_| "Invalid method")?;
-
-        // Keep binary reads streaming to enforce the hosted size limit before buffering.
-        if r.binary {
-            let mut query = vec![];
-            for (key, value) in body.as_object().unwrap() {
-                if let Some(items) = value.as_array() {
-                    for (n, item) in items.iter().enumerate() {
-                        query.push((format!("{key}[{n}]"), scalar(item)));
-                    }
-                } else {
-                    query.push((key.clone(), scalar(value)))
-                }
-            }
-            let response = match checked_send(acc.request(self, method, &path).query(&query)).await
-            {
+        let request = BoundRequest::new(r, &acc, &values)?;
+        if matches!(r.transport, Transport::CallBytes) {
+            let response = match checked_send(request.download(&acc, self)).await {
                 Ok(response) => response,
                 Err(failure) => return Err(self.operator_error(account, failure).await),
             };
@@ -625,71 +680,81 @@ impl State {
                 .await?;
             return Ok(Execution::Protocol(result));
         }
+        let payload = self.send_sdk(&acc, r, request, why).await?;
+        Ok(self.present(r, public, a, &values, payload).await)
+    }
+
+    async fn send_sdk(
+        &self,
+        acc: &Account,
+        r: &Route,
+        request: BoundRequest,
+        why: &str,
+    ) -> Result<V, OperatorError> {
+        let BoundRequest {
+            method,
+            path,
+            mut fields,
+        } = request;
         let sdk = self.sdk_for(&acc.endpoint).await;
-        let mut headers = std::collections::HashMap::<String, String>::new();
-        for (key, value) in [
-            ("project", acc.project),
-            ("key", acc.key),
-            ("organization", acc.organization),
-            ("environment", acc.environment),
-        ] {
-            if !value.is_empty() {
-                headers.insert(format!("x-appwrite-{key}"), value);
-            }
-        }
-        if acc.admin {
-            headers.insert("x-appwrite-mode".into(), "admin".into());
-        }
-        if let Some(token) = &acc.bearer {
-            headers.insert("authorization".into(), format!("Bearer {token}"));
-        }
-        if write {
+        let mut headers = acc.headers();
+        if r.mutating {
             headers.insert("x-appwrite-reason".into(), encode(why));
         }
         if r.multipart {
             headers.insert("content-type".into(), "multipart/form-data".into());
         }
-        let mut fields = serde_json::from_value::<std::collections::HashMap<String, V>>(body)
-            .map_err(|_| "Invalid body")?;
         let headers = Some(headers);
-        let payload = match r.transport.as_str() {
-            "call_text" => sdk
+        let payload = match &r.transport {
+            Transport::Call => sdk.call(method, &path, headers, Some(fields)).await,
+            Transport::CallText => sdk
                 .call_text(method, &path, headers, Some(fields))
                 .await
                 .map(V::String),
-            "call_location" => sdk
+            Transport::CallLocation => sdk
                 .call_location(method, &path, headers, Some(fields))
                 .await
                 .map(V::String),
-            "upload" | "single_upload"
-                if let Some(key) = ["file", "code", "attachment"]
-                    .into_iter()
-                    .find(|k| fields.contains_key(*k)) =>
-            {
-                let file = result::upload(fields.remove(key).unwrap(), self.http).await?;
-                if r.transport == "single_upload" {
-                    sdk.single_upload(method, &path, headers, fields, key, file)
-                        .await
+            Transport::Upload { upload_field } | Transport::SingleUpload { upload_field } => {
+                if let Some(input) = fields.remove(upload_field) {
+                    let file = result::upload(input, self.http).await?;
+                    if matches!(r.transport, Transport::SingleUpload { .. }) {
+                        sdk.single_upload(method, &path, headers, fields, upload_field, file)
+                            .await
+                    } else {
+                        let id = fields.get("fileId").and_then(V::as_str).map(str::to_owned);
+                        sdk.upload(method, &path, headers, fields, upload_field, file, id)
+                            .await
+                    }
                 } else {
-                    let id = fields.get("fileId").and_then(V::as_str).map(str::to_owned);
-                    sdk.upload(method, &path, headers, fields, key, file, id)
-                        .await
+                    // Optional attachment omitted. Required fields were checked by prepare.
+                    sdk.call(method, &path, headers, Some(fields)).await
                 }
             }
-            _ => sdk.call(method, &path, headers, Some(fields)).await,
+            Transport::CallBytes => return Err("Binary reads require streaming.".into()),
         };
-        let payload = match payload {
-            Ok(data) => data,
-            Err(error) => return Err(self.operator_error(account, error.into()).await),
-        };
+        match payload {
+            Ok(data) => Ok(data),
+            Err(error) => Err(self.operator_error(acc, error.into()).await),
+        }
+    }
+
+    async fn present(&self, r: &Route, public: &str, a: &V, values: &V, payload: V) -> Execution {
+        let name = r.name.as_str();
+        let write = r.mutating;
         // A successful HTTP exchange must stay successful even on SDK drift.
         // Borrow for conversion so the original response is available on error.
-        let (mut payload, fallback) = if selects_columns(&values) {
+        let (mut payload, fallback) = if selects_columns(values) {
             (payload, false)
         } else {
             match decode_model(name, &payload) {
                 Ok(decoded) => (decoded, false),
-                Err(_) => (payload, true),
+                Err(_) => {
+                    if self.http {
+                        telemetry::report_model_drift(name);
+                    }
+                    (payload, true)
+                }
             }
         };
         let view = matches!(public, "appwrite_show" | "appwrite_view_write");
@@ -702,11 +767,9 @@ impl State {
             }
         }
         if view && !(write && fallback) {
-            return Ok(Execution::Document(payload));
+            return Execution::Document(payload);
         }
-        Ok(Execution::Protocol(
-            self.output(name, payload, names, write, fallback).await,
-        ))
+        Execution::Protocol(self.output(name, payload, names, write, fallback).await)
     }
     // Cloned SDK clients share configuration. Never install a caller's identity
     // on a pooled client, even temporarily.

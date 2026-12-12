@@ -1,4 +1,4 @@
-//! Exercise the packaged server entry point using only loopback services.
+//! Exercise the packaged server entry point using loopback fixtures, except for the ignored live smoke test.
 mod hosted;
 mod stdio;
 
@@ -8,8 +8,12 @@ use wiremock::ResponseTemplate;
 
 fn server(endpoint: &str) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_mcp-server-appwrite"));
-    cmd.env_clear()
-        .env("PYTHON_DOTENV_DISABLED", "1")
+    cmd.env_clear();
+    // cargo-llvm-cov also instruments the child server.
+    if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
+        cmd.env("LLVM_PROFILE_FILE", profile);
+    }
+    cmd.env("PYTHON_DOTENV_DISABLED", "1")
         .env("APPWRITE_ENDPOINT", endpoint)
         .kill_on_drop(true);
     cmd

@@ -386,6 +386,12 @@ pub async fn serve(server: Server, args: Args) -> Result<(), Box<dyn std::error:
         );
     let listener = tokio::net::TcpListener::bind((args.host.as_str(), args.port)).await?;
     eprintln!("Appwrite MCP ready on {}", listener.local_addr()?);
-    axum::serve(listener, app).await?;
+    axum::serve(listener, app)
+        .with_graceful_shutdown(async {
+            if tokio::signal::ctrl_c().await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        })
+        .await?;
     Ok(())
 }

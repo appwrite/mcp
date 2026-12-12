@@ -228,14 +228,14 @@ fn previous(path: &Path) -> Result<Cache> {
     }
     Ok(cache)
 }
-fn header(kind: &str, shape: &str) -> Vec<u8> {
+fn header(kind: &str, shape: &str) -> Result<Vec<u8>> {
     let mut s = format!("{{'descr': '{kind}', 'fortran_order': False, 'shape': ({shape}), }}");
     s.push_str(&" ".repeat(64 - (11 + s.len()) % 64));
     s.push('\n');
     let mut bytes = b"\x93NUMPY\x01\0".to_vec();
-    bytes.extend((s.len() as u16).to_le_bytes());
+    bytes.extend(u16::try_from(s.len())?.to_le_bytes());
     bytes.extend(s.as_bytes());
-    bytes
+    Ok(bytes)
 }
 async fn embed(key: &str, missing: &[(String, String)], cache: &mut Cache) -> Result<()> {
     let base = env::var("OPENAI_BASE_URL").unwrap_or_else(|_| "https://api.openai.com/v1".into());
@@ -299,17 +299,17 @@ fn publish(
         .compression_method(zip::CompressionMethod::Deflated);
     let count = chunks.len();
     archive.start_file("vectors.npy", options)?;
-    archive.write_all(&header("<f4", &format!("{count}, {DIM}")))?;
+    archive.write_all(&header("<f4", &format!("{count}, {DIM}"))?)?;
     for (_, hash) in chunks {
         archive.write_all(cache.vectors.get(hash).ok_or("Missing vector")?)?;
     }
     archive.start_file("chunk_page.npy", options)?;
-    archive.write_all(&header("<i4", &format!("{count},")))?;
+    archive.write_all(&header("<i4", &format!("{count},"))?)?;
     for (id, _) in chunks {
         archive.write_all(&id.to_le_bytes())?;
     }
     archive.start_file("chunk_hash.npy", options)?;
-    archive.write_all(&header("<U64", &format!("{count},")))?;
+    archive.write_all(&header("<U64", &format!("{count},"))?)?;
     for (_, hash) in chunks {
         for c in hash.chars() {
             archive.write_all(&(c as u32).to_le_bytes())?;
@@ -366,7 +366,7 @@ async fn main() -> Result<()> {
             if !cache.vectors.contains_key(&h) && seen.insert(h.clone()) {
                 missing.push((h.clone(), text));
             }
-            index.push((i as i32, h));
+            index.push((i32::try_from(i)?, h));
         }
         let group = match cache.pages.remove(&p.path) {
             None => "added",
@@ -375,7 +375,7 @@ async fn main() -> Result<()> {
         };
         changes[group]
             .as_array_mut()
-            .unwrap()
+            .ok_or("Invalid change group")?
             .push(json!({"path":p.path,"title":p.title}));
     }
     changes["removed"] = json!(

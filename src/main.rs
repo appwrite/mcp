@@ -362,7 +362,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut flags = Vec::new();
     let args = Args::parse_from(env::args().filter(|s| {
         if let Some(key) = s.strip_prefix("--")
-            && data["legacy"].as_array().unwrap().iter().any(|k| k == key)
+            && data["legacy"]
+                .as_array()
+                .is_some_and(|keys| keys.iter().any(|k| k == key))
         {
             if !flags.contains(s) {
                 flags.push(s.clone());
@@ -419,6 +421,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     drop(data);
     let server = Server(Arc::new(state), false);
     if http {
+        let _sentry = telemetry::init_sentry(&server.0.info.server_info.version);
         auth::serve(server, args).await?;
     } else {
         if !zero {

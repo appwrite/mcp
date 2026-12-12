@@ -22,9 +22,13 @@ byte for byte with the committed files. No Appwrite credentials are needed.
 
 The schema, operator vocabulary, scopes, approval policy and profile membership
 in generated/catalog.json are inputs. The script updates the method, path,
-parameter bindings, call type and binary and multipart flags for each entry.
-It regenerates generated/models.rs from SDK response types. New or removed
-methods and unmapped parameters fail the check until their contract is reviewed.
+parameter bindings, call type, upload field and binary and multipart flags
+for each entry.
+It regenerates generated/models.rs from SDK response types. The decoder preserves
+integer fields, including values above the exact range of a JSON consumer
+using double precision. Upload routes retain the SDK field name so the
+operator can send the correct multipart field without guessing from arguments.
+New or removed methods and unmapped parameters fail the check until their contract is reviewed.
 The four QR sign-in methods are outside the current operator contract.
 
 The Rust SDK does not expose OpenAPI password annotations. Supplying

@@ -10551,7 +10551,8 @@
         },
         "binary": false,
         "transport": "single_upload",
-        "multipart": true
+        "multipart": true,
+        "upload_field": "file"
       },
       {
         "name": "backups_create_archive",
@@ -20101,7 +20102,8 @@
         },
         "binary": false,
         "transport": "upload",
-        "multipart": true
+        "multipart": true,
+        "upload_field": "code"
       },
       {
         "name": "functions_create_duplicate_deployment",
@@ -42824,7 +42826,8 @@
         },
         "binary": false,
         "transport": "upload",
-        "multipart": true
+        "multipart": true,
+        "upload_field": "code"
       },
       {
         "name": "sites_create_duplicate_deployment",
@@ -45035,7 +45038,8 @@
         },
         "binary": false,
         "transport": "upload",
-        "multipart": true
+        "multipart": true,
+        "upload_field": "file"
       },
       {
         "name": "storage_delete_bucket",
@@ -79080,7 +79084,8 @@
         },
         "binary": false,
         "transport": "single_upload",
-        "multipart": true
+        "multipart": true,
+        "upload_field": "file"
       },
       {
         "name": "avatars_update_team_photo",
@@ -79189,7 +79194,8 @@
         },
         "binary": false,
         "transport": "single_upload",
-        "multipart": true
+        "multipart": true,
+        "upload_field": "file"
       },
       {
         "name": "backups_create_archive",
@@ -94478,7 +94484,8 @@
         },
         "binary": false,
         "transport": "upload",
-        "multipart": true
+        "multipart": true,
+        "upload_field": "code"
       },
       {
         "name": "functions_create_duplicate_deployment",
@@ -97049,7 +97056,8 @@
         },
         "binary": false,
         "transport": "upload",
-        "multipart": true
+        "multipart": true,
+        "upload_field": "attachment"
       },
       {
         "name": "growth_create_installation",
@@ -133109,7 +133117,8 @@
         },
         "binary": false,
         "transport": "upload",
-        "multipart": true
+        "multipart": true,
+        "upload_field": "file"
       },
       {
         "name": "sandboxes_create_process",
@@ -134809,7 +134818,8 @@
         },
         "binary": false,
         "transport": "upload",
-        "multipart": true
+        "multipart": true,
+        "upload_field": "code"
       },
       {
         "name": "sites_create_duplicate_deployment",
@@ -137200,7 +137210,8 @@
         },
         "binary": false,
         "transport": "upload",
-        "multipart": true
+        "multipart": true,
+        "upload_field": "file"
       },
       {
         "name": "storage_delete_bucket",

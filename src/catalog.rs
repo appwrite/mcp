@@ -4,6 +4,17 @@ use serde::Deserialize;
 use std::collections::HashMap;
 
 #[derive(Deserialize)]
+#[serde(tag = "transport", rename_all = "snake_case")]
+pub enum Transport {
+    Call,
+    CallText,
+    CallLocation,
+    CallBytes,
+    Upload { upload_field: String },
+    SingleUpload { upload_field: String },
+}
+
+#[derive(Deserialize)]
 pub struct Route {
     pub name: String,
     pub service: String,
@@ -18,8 +29,8 @@ pub struct Route {
     pub path: String,
     pub paths: HashMap<String, String>,
     pub params: HashMap<String, String>,
-    pub binary: bool,
-    pub transport: String,
+    #[serde(flatten)]
+    pub transport: Transport,
     pub multipart: bool,
     header: String,
     body: String,

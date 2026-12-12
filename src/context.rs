@@ -18,7 +18,7 @@ fn compact(v: &V) -> V {
         "enabled" | "runtime" | "framework" | "type" => 3,
         _ => 4,
     });
-    let mut out = json!({});
+    let mut out = serde_json::Map::new();
     for k in keys {
         if [
             "password", "secret", "key", "token", "otp", "cookie", "session",
@@ -33,13 +33,13 @@ fn compact(v: &V) -> V {
             || field.is_boolean()
             || field.as_f64().is_some_and(|x| x != 0.0)
         {
-            out[k] = field.clone();
+            out.insert(k.clone(), field.clone());
         }
-        if out.as_object().unwrap().len() >= 12 {
+        if out.len() >= 12 {
             break;
         }
     }
-    out
+    V::Object(out)
 }
 const PROBES: [(&str, &str, &str); 8] = [
     ("tablesdb", "/tablesdb", "databases"),
@@ -82,6 +82,69 @@ impl State {
         }
         out
     }
+    async fn discover_projects(
+        &self,
+        account: &Account,
+        project: &str,
+        org: &str,
+        result: &mut V,
+    ) -> Result<Vec<(V, String)>, String> {
+        let mut candidates = Vec::new();
+        result["account"] = match account.get(self, "/account").await {
+            Ok(v) => compact(&v),
+            Err(e) => json!({"error":e}),
+        };
+        let mut organizations = match account.get(self, "/organizations").await {
+            Ok(v) => items(&v, "teams").iter().map(compact).collect::<Vec<_>>(),
+            Err(_) => {
+                let v = account
+                    .get(self, &format!("/oauth2/{}/organizations", account.project))
+                    .await
+                    .unwrap_or_default();
+                items(&v, "organizations")
+                    .iter()
+                    .map(|o| json!({"$id":o["$id"]}))
+                    .collect()
+            }
+        };
+        organizations.retain(|v| org.is_empty() || v["$id"] == org);
+        result["organizations"] = json!(organizations);
+        if organizations.is_empty() && !org.is_empty() {
+            organizations.push(json!({"$id":org}))
+        }
+        for o in organizations {
+            let id = string(&o["$id"]);
+            if id.is_empty() {
+                continue;
+            }
+            let acc = account.target(self, "", id, "").await?;
+            if let Ok(v) = list(&acc, self, "/organization/projects", 100).await {
+                for p in items(&v, "projects") {
+                    if project.is_empty() || p["$id"] == project {
+                        candidates.push((p.clone(), id.to_owned()));
+                    }
+                }
+            }
+        }
+        if candidates.is_empty() {
+            let v = account
+                .get(self, &format!("/oauth2/{}/projects", account.project))
+                .await
+                .unwrap_or_default();
+            for p in items(&v, "projects") {
+                let id = string(&p["$id"]);
+                if id.is_empty() || (!project.is_empty() && id != project) {
+                    continue;
+                }
+                candidates.push((json!({"$id":id}), org.into()));
+            }
+            if candidates.is_empty() && !project.is_empty() {
+                candidates.push((json!({"$id":project}), org.into()))
+            }
+        }
+        Ok(candidates)
+    }
+
     pub async fn context(&self, account: &Account, a: &V) -> Response {
         let project = string(arg(a, "project_id"));
         let org = string(arg(a, "organization_id"));
@@ -98,99 +161,33 @@ impl State {
             result["notice"] = json!(notice)
         }
         result["connection"] = json!({"mode":if self.http{"oauth_console"}else{"api_key_project"},"endpoint":account.endpoint});
-        result["projects"] = json!([]);
-        let mut candidates = vec![];
-        if self.http {
-            result["account"] = match account.get(self, "/account").await {
-                Ok(v) => compact(&v),
-                Err(e) => json!({"error":e}),
-            };
-            let mut organizations = match account.get(self, "/organizations").await {
-                Ok(v) => items(&v, "teams").iter().map(compact).collect::<Vec<_>>(),
-                Err(_) => {
-                    let v = account
-                        .get(self, &format!("/oauth2/{}/organizations", account.project))
-                        .await
-                        .unwrap_or_default();
-                    items(&v, "organizations")
-                        .iter()
-                        .map(|o| json!({"$id":o["$id"]}))
-                        .collect()
-                }
-            };
-            organizations.retain(|v| org.is_empty() || v["$id"] == org);
-            result["organizations"] = json!(organizations);
-            if organizations.is_empty() && !org.is_empty() {
-                organizations.push(json!({"$id":org}))
-            }
-            for o in organizations {
-                let id = string(&o["$id"]);
-                if id.is_empty() {
-                    continue;
-                }
-                let acc = account.target(self, "", id, "").await?;
-                if let Ok(v) = list(&acc, self, "/organization/projects", 100).await {
-                    for p in items(&v, "projects") {
-                        if project.is_empty() || p["$id"] == project {
-                            candidates.push((p.clone(), id.to_owned()));
-                        }
-                    }
-                }
-            }
-            if candidates.is_empty() {
-                let v = account
-                    .get(self, &format!("/oauth2/{}/projects", account.project))
-                    .await
-                    .unwrap_or_default();
-                for p in items(&v, "projects") {
-                    let id = string(&p["$id"]);
-                    if id.is_empty() || (!project.is_empty() && id != project) {
-                        continue;
-                    }
-                    let acc = account.target(self, id, org, "").await?;
-                    candidates.push((
-                        if env.is_empty() {
-                            acc.get(self, "/project")
-                                .await
-                                .unwrap_or_else(|_| json!({"$id":id}))
-                        } else {
-                            json!({"$id":id})
-                        },
-                        org.into(),
-                    ));
-                }
-                if candidates.is_empty() && !project.is_empty() {
-                    candidates.push((json!({"$id":project}), org.into()))
-                }
-            }
+        let candidates = if self.http {
+            self.discover_projects(account, project, org, &mut result)
+                .await?
         } else {
             result["connection"]["projectId"] = json!(account.project);
-            account.target(self, "", "", env).await?;
-            candidates.push((
-                account
-                    .get(self, "/project")
-                    .await
-                    .unwrap_or_else(|_| json!({"$id":account.project})),
-                String::new(),
-            ));
-        }
+            vec![(json!({"$id": account.project}), String::new())]
+        };
+        let mut summaries = Vec::new();
         let count = candidates.len();
         let enabled = include && (!project.is_empty() || count <= 5);
         for (p, id) in candidates {
             let project_id = string(&p["$id"]);
-            let scoped = if enabled || !self.http || !project.is_empty() {
+            let needs_metadata =
+                !env.is_empty() || p.as_object().is_some_and(|fields| fields.len() == 1);
+            let scoped = if enabled || !self.http || !project.is_empty() || needs_metadata {
                 Some(account.target(self, project_id, &id, env).await?)
             } else {
                 None
             };
-            let p = if self.http && !env.is_empty() {
-                let acc = scoped.as_ref().ok_or("Missing project for environment")?;
-                acc.get(self, "/project").await?
+            let mut summary = if needs_metadata && let Some(acc) = &scoped {
+                match acc.get(self, "/project").await {
+                    Ok(doc) => compact(&api::decode_model("project_get", &doc).unwrap_or(doc)),
+                    Err(error) => json!({"$id":project_id,"error":error}),
+                }
             } else {
-                p
+                compact(&api::decode_model("project_get", &p).unwrap_or(p))
             };
-            let p = api::decode_model("project_get", &p).unwrap_or(p);
-            let mut summary = compact(&p);
             if !id.is_empty() {
                 summary["organizationId"] = json!(id);
             }
@@ -226,8 +223,9 @@ impl State {
                     }
                 }
             }
-            result["projects"].as_array_mut().unwrap().push(summary);
+            summaries.push(summary);
         }
+        result["projects"] = V::Array(summaries);
         result["serviceSummary"] = if enabled {
             json!({"included":true,"detail":detail,"projectCount":count})
         } else if !include {

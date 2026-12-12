@@ -48,6 +48,14 @@ impl Hosted {
                 fixture.endpoint.strip_suffix("/v1").unwrap(),
             )
             .env("OTEL_METRIC_EXPORT_INTERVAL", "250");
+        let receiver = fixture
+            .endpoint
+            .strip_suffix("/v1")
+            .unwrap()
+            .strip_prefix("http://")
+            .unwrap();
+        cmd.env("SENTRY_DSN", format!("http://fixture@{receiver}/1"))
+            .env("SENTRY_ENVIRONMENT", "test");
         if let Some(redis) = redis {
             events::configure(&mut cmd, redis);
         }
@@ -80,6 +88,26 @@ impl Hosted {
             token,
             child,
         }
+    }
+
+    async fn stop(&mut self) {
+        // Allow the instrumented child to flush its LLVM profile before it exits.
+        #[cfg(unix)]
+        {
+            let status = Command::new("kill")
+                .args(["-INT", &self.child.id().unwrap().to_string()])
+                .status()
+                .await
+                .unwrap();
+            assert!(status.success());
+            let exit = timeout(Duration::from_secs(10), self.child.wait())
+                .await
+                .expect("hosted server shutdown")
+                .unwrap();
+            assert!(exit.success());
+        }
+        #[cfg(not(unix))]
+        self.child.kill().await.unwrap();
     }
 
     fn post(&self, path: &str, token: &str, method: &str) -> RequestBuilder {
@@ -150,7 +178,7 @@ async fn result(response: Response) -> V {
 async fn oauth_docs_and_concurrent_project_isolation() {
     let mut host = Hosted::start(None).await;
     check_oauth(&host).await;
-    host.child.kill().await.unwrap();
+    host.stop().await;
 }
 
 async fn check_oauth(host: &Hosted) {
@@ -245,6 +273,11 @@ async fn context_and_views(host: &Hosted) {
         25
     );
 
+    check_panels(host).await;
+    check_previews(host).await;
+}
+
+async fn check_panels(host: &Hosted) {
     let panel =
         |name: &str| host.show(json!({"view":"analytics","property_id":"web","panel":name}));
     let overview = panel("overview").await;
@@ -268,7 +301,9 @@ async fn context_and_views(host: &Hosted) {
     assert_eq!(event["event"], "purchase");
     assert_eq!(event["prop"], "plan");
     assert_eq!(event["totals"]["events"], 8);
+}
 
+async fn check_previews(host: &Hosted) {
     let files = host
         .show(json!({"view":"files","bucket_id":"album","file_id":"image","thumbnails":true}))
         .await;
@@ -319,5 +354,62 @@ async fn context_and_views(host: &Hosted) {
 async fn scoped_context_analytics_and_thumbnails() {
     let mut host = Hosted::start(None).await;
     context_and_views(&host).await;
-    host.child.kill().await.unwrap();
+    host.stop().await;
+}
+
+#[tokio::test]
+async fn focused_project_fallback_and_hosted_error_reporting() {
+    let mut host = Hosted::start(None).await;
+    let args = json!({"project_id":"unlisted","include_services":false});
+    let context = host.call(&host.token, "appwrite_get_context", args).await;
+    let data: V = serde_json::from_str(text(&context)).unwrap();
+    assert_eq!(data["projects"][0]["name"], "Direct lookup");
+
+    let args = json!({"project_id":"a","environment_id":"unavailable","include_services":false});
+    let context = host.call(&host.token, "appwrite_get_context", args).await;
+    let data: V = serde_json::from_str(text(&context)).unwrap();
+    let project = &data["projects"][0];
+    assert_eq!(project["$id"], "a");
+    assert_eq!(project["environmentId"], "unavailable");
+    assert!(project["error"].as_str().unwrap().contains("503"));
+    assert_eq!(project["environments"][0]["$id"], "qa-a");
+
+    for bucket in ["missing", "offline"] {
+        let response = host
+            .rpc(
+                "",
+                &host.token,
+                "tools/call",
+                json!({
+                    "name":"appwrite_call_tool","arguments":{"tool_name":"storage_get_bucket",
+                        "project_id":"a","arguments":{"bucket_id":bucket}}
+                }),
+            )
+            .await;
+        let msg: V = response.json().await.unwrap();
+        assert_eq!(msg["result"]["isError"], true, "{msg}");
+    }
+    timeout(Duration::from_secs(8), async {
+        loop {
+            if let Some(req) = host
+                .fixture
+                .requests()
+                .await
+                .iter()
+                .find(|r| r.url.path() == "/api/1/envelope/")
+            {
+                let body = String::from_utf8_lossy(&req.body);
+                assert!(
+                    body.contains("appwrite_5xx") && body.contains("503"),
+                    "{body}"
+                );
+                assert!(!body.contains("fixture-private-detail") && !body.contains(&host.token));
+                break;
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("hosted Sentry event");
+    host.stop().await;
 }

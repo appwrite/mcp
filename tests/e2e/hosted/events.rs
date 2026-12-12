@@ -210,5 +210,5 @@ async fn signed_push_cancellation_expiry_and_redis_outage() {
         .await;
     check_oauth(&host).await;
     context_and_views(&host).await;
-    host.child.kill().await.unwrap();
+    host.stop().await;
 }
