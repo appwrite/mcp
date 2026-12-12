@@ -1,4 +1,5 @@
 //! MCP Apps only use registered reads and an explicit allowlist of confirmed writes.
+mod analytics;
 use super::*;
 use chrono::{DateTime, Utc};
 fn items(v: &V) -> &[V] {
@@ -78,6 +79,58 @@ impl View<'_> {
             .await
             .map(api::Execution::value)
     }
+    async fn previews(&self, data: &mut V) {
+        use futures_util::{StreamExt, stream};
+        if data["thumbnails"] != true || data["bucket"]["transformations"] == false {
+            return;
+        }
+        let bucket = string(&data["bucketId"]).to_owned();
+        let wanted = items(&data["files"])
+            .iter()
+            .enumerate()
+            .map(|(i, f)| (Some(i), f))
+            .chain(std::iter::once((None, &data["file"])))
+            .filter(|(_, f)| {
+                matches!(
+                    string(&f["mimeType"]),
+                    "image/jpeg"
+                        | "image/png"
+                        | "image/gif"
+                        | "image/webp"
+                        | "image/avif"
+                        | "image/heic"
+                        | "image/bmp"
+                )
+            })
+            .map(|(i, f)| (i, f["id"].clone()))
+            .collect::<Vec<_>>();
+        let mut previews=stream::iter(wanted).map(|(index,id)|{
+            let mut args=json!({"bucket_id":bucket,"file_id":id,"output":"webp","width":960,"quality":80});
+            if index.is_some(){
+                args["width"]=json!(240);
+                args["height"]=json!(240);
+                args["quality"]=json!(70);
+            }
+            async move{(index,self.read("storage_get_file_preview",args).await)}
+        }).buffer_unordered(8);
+        while let Some((index, result)) = previews.next().await {
+            let Ok(response) = result else { continue };
+            let image = &response["content"][0];
+            if image["type"] != "image" {
+                continue;
+            }
+            let uri = json!(format!(
+                "data:{};base64,{}",
+                string(&image["mimeType"]),
+                string(&image["data"])
+            ));
+            if let Some(i) = index {
+                data["files"][i]["thumbnail"] = uri
+            } else {
+                data["file"]["preview"] = uri
+            }
+        }
+    }
     async fn deployment(&self) -> Response {
         let a = self.args;
         let (kind, key, id) = match (arg(a, "function_id").as_str(), arg(a, "site_id").as_str()) {
@@ -144,7 +197,7 @@ impl View<'_> {
                     &doc,
                     "name maximumFileSize allowedFileExtensions enabled encryption antivirus compression fileSecurity transformations",
                 );
-                data["thumbnails"] = json!(false);
+                data["thumbnails"] = json!(a["thumbnails"] == true);
                 data["file"] = V::Null;
                 if let Some(file) = arg(a, "file_id").as_str() {
                     data["file"] = project_row(
@@ -244,6 +297,9 @@ impl View<'_> {
                 .map(|v| project_row(view, v))
                 .collect::<Vec<_>>()
         );
+        if view == "files" {
+            self.previews(&mut data).await;
+        }
         if view == "executions" {
             data["running"] = json!(
                 rows.iter()
@@ -381,6 +437,7 @@ pub async fn call(
         let kind = string(&a["view"]);
         let mut data = match kind {
             "usage" => view.usage().await?,
+            "analytics" => view.analytics().await?,
             "deployment" => view.deployment().await?,
             _ => view.page(kind).await?,
         };
@@ -389,7 +446,9 @@ pub async fn call(
         if let Some(id) = arg(a, "environment_id").as_str() {
             data["environmentId"] = json!(id);
         }
-        let summary = if let Some(total) = data["total"].as_f64() {
+        let summary = if kind == "analytics" {
+            analytics::summary(&data)
+        } else if let Some(total) = data["total"].as_f64() {
             format!("Showing {kind} ({total} total).")
         } else {
             format!("Showing {kind}.")

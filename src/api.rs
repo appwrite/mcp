@@ -540,6 +540,7 @@ impl State {
                 .binary(
                     name,
                     send(acc.request(self, method, &path).query(&query)).await?,
+                    public == "appwrite_show",
                 )
                 .await
                 .map(Execution::Protocol);

@@ -177,7 +177,12 @@ impl State {
         }
         json!({"content":content,"isError":false})
     }
-    pub async fn binary(&self, name: &str, mut resp: reqwest::Response) -> Response {
+    pub async fn binary(
+        &self,
+        name: &str,
+        mut resp: reqwest::Response,
+        embedded: bool,
+    ) -> Response {
         let mut data = Vec::new();
         while let Some(chunk) = resp.chunk().await.map_err(|_| "Binary read failed")? {
             if self.http && data.len() + chunk.len() > 25 * 1024 * 1024 {
@@ -210,6 +215,9 @@ impl State {
                 "resource",
             )
         };
+        if embedded {
+            return Ok(json!({"content":[part]}));
+        }
         Ok(self
             .preview(name, vec![part], Some(format!("{kind}:{mime}")))
             .await)
