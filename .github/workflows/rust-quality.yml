@@ -1,0 +1,44 @@
+name: Rust quality reports
+on:
+  schedule:
+    - cron: '17 3 * * 1'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  size:
+    name: Binary size by crate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - run: rustup toolchain install 1.100.0 --profile minimal && rustup default 1.100.0
+      - run: cargo install --locked cargo-bloat@0.12.1
+      - name: Report release binary size
+        run: |
+          {
+            echo '```'
+            cargo bloat --release --locked --bin mcp-server-appwrite --crates
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+  mutations:
+    name: Mutation testing
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - run: rustup toolchain install 1.100.0 --profile minimal && rustup default 1.100.0
+      - run: sudo apt-get update && sudo apt-get install -y redis-server
+      - run: cargo install --locked cargo-mutants@27.1.0
+      - name: Test a rotating sample of mutations
+        run: |
+          shard=$(( $(date -u +%s) / 604800 % 12 ))
+          echo "Mutation shard $shard/12" >> "$GITHUB_STEP_SUMMARY"
+          cargo mutants --file src/api.rs --file src/result.rs --file src/context.rs --file src/zero.rs \
+            --shard "$shard/12" --jobs 2 -- --locked
+      - name: Report surviving mutations
+        if: always()
+        run: |
+          if [[ -s mutants.out/missed.txt ]]; then
+            echo '### Surviving mutations' >> "$GITHUB_STEP_SUMMARY"
+            sed 's/^/    /' mutants.out/missed.txt >> "$GITHUB_STEP_SUMMARY"
+          fi

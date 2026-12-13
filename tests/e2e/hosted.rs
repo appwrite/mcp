@@ -1,0 +1,561 @@
+mod events;
+mod fixture;
+
+use super::*;
+use fixture::Fixture;
+use reqwest::{Client, RequestBuilder, Response};
+use std::net::TcpListener;
+use tokio::{
+    process::Child,
+    time::{Duration, sleep, timeout},
+};
+
+const VERSION: &str = "2026-07-28";
+
+fn port() -> u16 {
+    TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+struct Hosted {
+    fixture: Fixture,
+    http: Client,
+    url: String,
+    token: String,
+    child: Child,
+}
+
+impl Hosted {
+    async fn start(redis: Option<&str>) -> Self {
+        let fixture = Fixture::new().await;
+        let port = port();
+        let base = format!("http://127.0.0.1:{port}");
+        let url = format!("{base}/");
+        let token = fixture.token("a", &url, 120);
+        let mut cmd = server(&fixture.endpoint);
+        cmd.args(["--transport", "http"])
+            .env("HOST", "127.0.0.1")
+            .env("PORT", port.to_string())
+            .env("MCP_PUBLIC_URL", &base)
+            .env("OPENAI_API_KEY", "fixture")
+            .env("OPENAI_BASE_URL", &fixture.endpoint)
+            .env("DOCS_SEARCH_MIN_SCORE", "-1")
+            .env(
+                "OTEL_EXPORTER_OTLP_ENDPOINT",
+                fixture.endpoint.strip_suffix("/v1").unwrap(),
+            )
+            .env("OTEL_METRIC_EXPORT_INTERVAL", "250");
+        let receiver = fixture
+            .endpoint
+            .strip_suffix("/v1")
+            .unwrap()
+            .strip_prefix("http://")
+            .unwrap();
+        cmd.env("SENTRY_DSN", format!("http://fixture@{receiver}/1"))
+            .env("SENTRY_ENVIRONMENT", "test");
+        if let Some(redis) = redis {
+            events::configure(&mut cmd, redis);
+        }
+        let mut child = cmd.spawn().unwrap();
+        let http = Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(15))
+            .build()
+            .unwrap();
+        timeout(Duration::from_secs(30), async {
+            loop {
+                assert!(child.try_wait().unwrap().is_none(), "hosted process exited");
+                if http
+                    .get(format!("{base}/healthz"))
+                    .send()
+                    .await
+                    .is_ok_and(|r| r.status().is_success())
+                {
+                    break;
+                }
+                sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("hosted server startup");
+        Self {
+            fixture,
+            http,
+            url,
+            token,
+            child,
+        }
+    }
+
+    async fn stop(&mut self) {
+        // Allow the instrumented child to flush its LLVM profile before it exits.
+        #[cfg(unix)]
+        {
+            let status = Command::new("kill")
+                .args(["-TERM", &self.child.id().unwrap().to_string()])
+                .status()
+                .await
+                .unwrap();
+            assert!(status.success());
+            let exit = timeout(Duration::from_secs(10), self.child.wait())
+                .await
+                .expect("hosted server shutdown")
+                .unwrap();
+            assert!(exit.success());
+        }
+        #[cfg(not(unix))]
+        self.child.kill().await.unwrap();
+    }
+
+    fn post(&self, path: &str, token: &str, method: &str) -> RequestBuilder {
+        let req = self
+            .http
+            .post(format!("{}{path}", self.url))
+            .header("accept", "application/json, text/event-stream")
+            .header("mcp-method", method)
+            .header("mcp-protocol-version", VERSION);
+        if token.is_empty() {
+            req
+        } else {
+            req.bearer_auth(token)
+        }
+    }
+
+    async fn rpc(&self, path: &str, token: &str, method: &str, mut params: V) -> Response {
+        let mut req = self.post(path, token, method);
+        if let Some(name) = params["name"].as_str() {
+            req = req.header("mcp-name", name);
+        }
+        let caps = if params["name"] == "appwrite_show" {
+            json!({"extensions":{"io.modelcontextprotocol/ui":{}}})
+        } else {
+            json!({})
+        };
+        params["_meta"] = json!({
+            "io.modelcontextprotocol/protocolVersion":VERSION,
+            "io.modelcontextprotocol/clientInfo":{"name":"fixture","version":"1"},
+            "io.modelcontextprotocol/clientCapabilities":caps
+        });
+        req.json(&json!({"id":1,"jsonrpc":"2.0","method":method,"params":params}))
+            .send()
+            .await
+            .unwrap()
+    }
+
+    async fn call(&self, token: &str, name: &str, args: V) -> V {
+        result(
+            self.rpc(
+                "",
+                token,
+                "tools/call",
+                json!({"name":name,"arguments":args}),
+            )
+            .await,
+        )
+        .await
+    }
+
+    async fn show(&self, mut args: V) -> V {
+        args["project_id"] = json!("a");
+        args["environment_id"] = json!("qa-a");
+        self.call(&self.token, "appwrite_show", args).await["structuredContent"].clone()
+    }
+}
+
+async fn result(response: Response) -> V {
+    assert_eq!(response.status(), 200);
+    let msg: V = response.json().await.unwrap();
+    assert_eq!(msg["id"], 1);
+    assert!(msg["result"].is_object(), "{msg}");
+    assert_ne!(msg["result"]["isError"], true, "{msg}");
+    msg["result"].clone()
+}
+
+#[tokio::test]
+async fn oauth_docs_and_concurrent_project_isolation() {
+    let mut host = Hosted::start(None).await;
+    check_oauth(&host).await;
+    host.stop().await;
+}
+
+async fn check_oauth(host: &Hosted) {
+    for bearer in [
+        String::new(),
+        host.fixture.token("a", "different", 120),
+        host.fixture.token("a", &host.url, -120),
+    ] {
+        assert_eq!(
+            host.rpc("", &bearer, "tools/list", json!({}))
+                .await
+                .status(),
+            401
+        );
+    }
+    let metadata: V = host
+        .http
+        .get(format!("{}.well-known/oauth-protected-resource", host.url))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        metadata["authorization_servers"],
+        json!([host.fixture.issuer])
+    );
+    assert_eq!(metadata["scopes_supported"], json!(["project:users.read"]));
+    // A browser preflights without credentials and must be able to read the challenge.
+    let preflight = host
+        .http
+        .request(reqwest::Method::OPTIONS, &host.url)
+        .header("origin", "https://client.example")
+        .header("access-control-request-method", "POST")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(preflight.status(), 204);
+    assert_eq!(preflight.headers()["access-control-allow-origin"], "*");
+    assert!(
+        preflight.headers()["access-control-allow-headers"]
+            .to_str()
+            .unwrap()
+            .contains("Mcp-Method")
+    );
+    let challenge = host.rpc("", "", "tools/list", json!({})).await;
+    assert_eq!(challenge.headers()["access-control-allow-origin"], "*");
+    assert!(
+        challenge.headers()["access-control-expose-headers"]
+            .to_str()
+            .unwrap()
+            .contains("WWW-Authenticate")
+    );
+    // An older client names the method only in the body.
+    let legacy = host
+        .http
+        .post(&host.url)
+        .bearer_auth(&host.token)
+        .header("accept", "application/json, text/event-stream")
+        .header("origin", "https://client.example")
+        .json(
+            &json!({"id":1,"jsonrpc":"2.0","method":"initialize","params":{
+            "protocolVersion":"2025-06-18","capabilities":{},
+            "clientInfo":{"name":"fixture","version":"1"}}}),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(legacy.status(), 200);
+    assert_eq!(legacy.headers()["access-control-allow-origin"], "*");
+    // It cannot say what it renders on a later request, so the views are offered.
+    let listed = host
+        .http
+        .post(&host.url)
+        .bearer_auth(&host.token)
+        .header("accept", "application/json, text/event-stream")
+        .header("mcp-protocol-version", "2025-06-18")
+        .json(&json!({"id":1,"jsonrpc":"2.0","method":"tools/list","params":{}}))
+        .send()
+        .await
+        .unwrap();
+    let listed = result(listed).await.to_string();
+    assert!(listed.contains("appwrite_show"), "{listed}");
+    let unknown = json!({"name":"appwrite_call_tool","arguments":{"tool_name":"storage_teleport"}});
+    let reply: V = host
+        .rpc("", &host.token, "tools/call", unknown)
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(reply["result"]["isError"], true, "{reply}");
+    let typo = json!({"name":"appwrite_call_tool","arguments":{"tool_name":"storage_list_bucket"}});
+    let reply: V = host
+        .rpc("", &host.token, "tools/call", typo)
+        .await
+        .json()
+        .await
+        .unwrap();
+    let hint = text(&reply["result"]);
+    assert!(
+        hint.contains("Closest matches: storage_list_buckets"),
+        "{hint}"
+    );
+    let missing = "appwrite://operator/results/none";
+    let reply: V = host
+        .post("", &host.token, "resources/read")
+        .header("mcp-name", missing)
+        .json(
+            &json!({"id":1,"jsonrpc":"2.0","method":"resources/read","params":{"uri":missing,
+            "_meta":{"io.modelcontextprotocol/protocolVersion":VERSION,
+                "io.modelcontextprotocol/clientInfo":{"name":"fixture","version":"1"},
+                "io.modelcontextprotocol/clientCapabilities":{}}}}),
+        )
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(reply["error"]["code"], -32602, "{reply}");
+    let tools = result(host.rpc("mcp", &host.token, "tools/list", json!({})).await).await;
+    assert!(
+        tools["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["name"] == "appwrite_call_tool")
+    );
+    let docs = result(host.rpc("docs/mcp", "", "tools/list", json!({})).await).await;
+    assert_eq!(docs["tools"].as_array().unwrap().len(), 1);
+    assert_eq!(docs["tools"][0]["name"], "appwrite_search_docs");
+
+    let other = host.fixture.token("b", &host.url, 120);
+    futures_util::future::join_all((0..16).map(|i| {
+        let (id, token) = if i % 2 == 0 {
+            ("a", &host.token)
+        } else {
+            ("b", &other)
+        };
+        host.call(
+            token,
+            "appwrite_call_tool",
+            json!({"tool_name":"storage_list_buckets",
+            "project_id":id,"environment_id":format!("qa-{id}")}),
+        )
+    }))
+    .await;
+    let requests = host.fixture.requests().await;
+    let mut counts = [0; 2];
+    for r in requests
+        .iter()
+        .filter(|r| r.url.path() == "/v1/storage/buckets")
+    {
+        let id = r.headers["x-appwrite-project"].to_str().unwrap();
+        let (index, token) = match id {
+            "a" => (0, &host.token),
+            "b" => (1, &other),
+            _ => panic!("unexpected project"),
+        };
+        counts[index] += 1;
+        assert!(r.headers["authorization"] == format!("Bearer {token}"));
+        assert_eq!(r.headers["x-appwrite-environment"], format!("qa-{id}"));
+        assert_eq!(r.headers["x-appwrite-mode"], "admin");
+        assert!(!r.headers.contains_key("x-appwrite-key"));
+    }
+    assert_eq!(counts, [8, 8]);
+    host.fixture
+        .check_metrics(
+            &[
+                "mcp.tool.duration",
+                "mcp.messages.received",
+                "mcp.tool.calls",
+                "client_id",
+                "tool_name",
+                "initialize",
+                "mcp.tool.hallucination",
+                "input_validation",
+                "mcp.jsonrpc.errors",
+                "mcp.active_sessions",
+                "mcp.protocol.version.count",
+                "InvalidParams",
+            ],
+            &host.token,
+        )
+        .await;
+    // A name the caller invented must never become a label.
+    for r in host.fixture.requests().await {
+        if r.url.path() == "/v1/metrics" {
+            assert!(!r.body.windows(16).any(|w| w == b"storage_teleport"));
+        }
+    }
+}
+
+async fn context_and_views(host: &Hosted) {
+    let args = json!({
+        "project_id": "a", "environment_id": "qa-a",
+        "service_detail": "samples", "sample_limit": 25
+    });
+    let context = host.call(&host.token, "appwrite_get_context", args).await;
+    let data: V = serde_json::from_str(text(&context)).unwrap();
+    let project = &data["projects"][0];
+    assert_eq!(project["name"], "QA only");
+    assert_eq!(project["environmentId"], "qa-a");
+    assert_eq!(project["environments"][0]["$id"], "qa-a");
+    assert_eq!(
+        project["services"]["teams"]["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        25
+    );
+
+    check_panels(host).await;
+    check_previews(host).await;
+}
+
+async fn check_panels(host: &Hosted) {
+    let panel =
+        |name: &str| host.show(json!({"view":"analytics","property_id":"web","panel":name}));
+    let overview = panel("overview").await;
+    assert_eq!(overview["totals"]["visitors"], 5);
+    assert_eq!(overview["series"]["visitors"].as_array().unwrap().len(), 7);
+    assert_eq!(overview["series"]["visitors"][6], 5);
+    assert_eq!(overview["change"]["visitors"].as_f64(), Some(0.0));
+    let filtered = host
+        .show(
+            json!({"view":"analytics","property_id":"web","dimension":"entryPage",
+        "filters":[{"attribute":"page","value":"/"}]}),
+        )
+        .await;
+    assert_eq!(filtered["dimension"], "page");
+    assert_eq!(filtered["totals"].get("visits"), Some(&V::Null));
+    assert_eq!(filtered["totals"]["pageviews"], 4);
+    let bots = panel("agents").await;
+    assert_eq!(bots["split"]["bot"]["visitors"], 5);
+    assert_eq!(bots["agents"]["rows"][0]["share"].as_f64(), Some(100.0));
+    let event = panel("events").await;
+    assert_eq!(event["event"], "purchase");
+    assert_eq!(event["prop"], "plan");
+    assert_eq!(event["totals"]["events"], 8);
+}
+
+async fn check_previews(host: &Hosted) {
+    let files = host
+        .show(json!({"view":"files","bucket_id":"album","file_id":"image","thumbnails":true}))
+        .await;
+    for image in [&files["files"][0]["thumbnail"], &files["file"]["preview"]] {
+        assert!(
+            image
+                .as_str()
+                .unwrap()
+                .starts_with("data:image/webp;base64,")
+        );
+    }
+    assert_eq!(files["files"][1].get("thumbnail"), Some(&V::Null));
+    // The model's own call reads the text, which has to carry the data.
+    let args = json!({"view":"files","bucket_id":"album","project_id":"a","environment_id":"qa-a"});
+    let shown = host.call(&host.token, "appwrite_show", args).await;
+    let (heading, data) = text(&shown).split_once('\n').unwrap();
+    assert!(heading.starts_with("Showing files"), "{heading}");
+    assert_eq!(
+        serde_json::from_str::<V>(data).unwrap(),
+        shown["structuredContent"]
+    );
+    for r in host.fixture.requests().await {
+        match r.url.path() {
+            "/v1/project/environments" => {
+                assert!(!r.headers.contains_key("x-appwrite-environment"))
+            }
+            "/v1/project" | "/v1/teams" => {
+                assert_eq!(r.headers["x-appwrite-environment"], "qa-a");
+                if r.url.path() == "/v1/teams" {
+                    let (_, query) = r
+                        .url
+                        .query_pairs()
+                        .find(|(k, _)| k == "queries[0]")
+                        .unwrap();
+                    assert_eq!(serde_json::from_str::<V>(&query).unwrap()["values"][0], 25);
+                }
+            }
+            p if p.starts_with("/v1/analytics/properties/")
+                || p.starts_with("/v1/storage/buckets/album") =>
+            {
+                assert_eq!(r.headers["x-appwrite-environment"], "qa-a");
+                assert!(r.headers["authorization"] == format!("Bearer {}", host.token));
+                if p.ends_with("/image/preview") {
+                    assert!(
+                        r.url
+                            .query_pairs()
+                            .any(|(k, v)| k == "width" && matches!(v.as_ref(), "240" | "960"))
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+#[tokio::test]
+async fn scoped_context_analytics_and_thumbnails() {
+    let mut host = Hosted::start(None).await;
+    context_and_views(&host).await;
+    host.stop().await;
+}
+
+#[tokio::test]
+async fn focused_project_fallback_and_hosted_error_reporting() {
+    let mut host = Hosted::start(None).await;
+    // Without sealing keys the server starts and offers no Events.
+    let events: V = host
+        .rpc("", &host.token, "events/list", json!({}))
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert!(events["error"].is_object(), "{events}");
+    let ingress = host
+        .http
+        .post(format!("{}appwrite/webhooks/sub_0", host.url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ingress.status(), 404);
+    let args = json!({"project_id":"unlisted","include_services":false});
+    let context = host.call(&host.token, "appwrite_get_context", args).await;
+    let data: V = serde_json::from_str(text(&context)).unwrap();
+    assert_eq!(data["projects"][0]["name"], "Direct lookup");
+
+    let args = json!({"project_id":"a","environment_id":"unavailable","include_services":false});
+    let context = host.call(&host.token, "appwrite_get_context", args).await;
+    let data: V = serde_json::from_str(text(&context)).unwrap();
+    let project = &data["projects"][0];
+    assert_eq!(project["$id"], "a");
+    assert_eq!(project["environmentId"], "unavailable");
+    assert!(project["error"].as_str().unwrap().contains("503"));
+    assert_eq!(project["environments"][0]["$id"], "qa-a");
+
+    for bucket in ["missing", "offline"] {
+        let response = host
+            .rpc(
+                "",
+                &host.token,
+                "tools/call",
+                json!({
+                    "name":"appwrite_call_tool","arguments":{"tool_name":"storage_get_bucket",
+                        "project_id":"a","arguments":{"bucket_id":bucket}}
+                }),
+            )
+            .await;
+        let msg: V = response.json().await.unwrap();
+        assert_eq!(msg["result"]["isError"], true, "{msg}");
+    }
+    timeout(Duration::from_secs(8), async {
+        loop {
+            if let Some(req) = host
+                .fixture
+                .requests()
+                .await
+                .iter()
+                .find(|r| r.url.path() == "/api/1/envelope/")
+            {
+                let body = String::from_utf8_lossy(&req.body);
+                assert!(
+                    body.contains("appwrite_5xx") && body.contains("503"),
+                    "{body}"
+                );
+                assert!(!body.contains("fixture-private-detail") && !body.contains(&host.token));
+                break;
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("hosted Sentry event");
+    host.fixture
+        .check_metrics(&["appwrite_4xx", "appwrite_5xx"], &host.token)
+        .await;
+    host.stop().await;
+}

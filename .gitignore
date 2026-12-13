@@ -1,22 +1,26 @@
-# Python-generated files
-__pycache__/
-*.py[oc]
-build/
-dist/
-wheels/
-*.egg-info
-server.json
+# Cargo build output
+/target/
 
-# Virtual environments
-.venv
+# Wheels built by maturin, and the manifest backup the publish workflow leaves
+/dist/
+/Cargo.toml.bak
 
-# VSCode
-.vscode
+# MCP Registry metadata rendered from server.template.json
+/server.json
 
+# Exclusive lock taken by build-docs-index
+/src/mcp_server_appwrite/data/.build.lock
+
+# Cargo Mutants reports
+/mutants.out/
+/mutants.out.old/
+
+# Local environment
 .env
-# Playwright MCP artifacts
-.playwright-mcp/
+
+# Editors and operating system
+.vscode
 .DS_Store
 
-# Exclusive lock taken by scripts/build_docs_index.py
-src/mcp_server_appwrite/data/.build.lock
+# Playwright MCP artifacts
+.playwright-mcp/

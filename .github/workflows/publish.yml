@@ -14,9 +14,24 @@ env:
   RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
 
 jobs:
-  publish:
-    name: Release build and publish to PyPI
-    runs-on: ubuntu-latest
+  wheels:
+    strategy:
+      matrix:
+        include:
+          # Linux wheels are built in manylinux and musl containers: one linked on
+          # the runner needs its glibc, which most distributions do not have yet,
+          # and pip then installs the last Python release without saying so.
+          - { os: ubuntu-24.04, target: x86_64-unknown-linux-gnu, manylinux: "2_28" }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, manylinux: "2_28" }
+          - { os: ubuntu-24.04, target: x86_64-unknown-linux-musl, manylinux: musllinux_1_2 }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, manylinux: musllinux_1_2 }
+          - { os: macos-15, target: aarch64-apple-darwin }
+          - { os: macos-15-intel, target: x86_64-apple-darwin }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
     permissions:
       contents: read
     steps:
@@ -28,16 +43,6 @@ jobs:
           ref: ${{ env.RELEASE_TAG }}
           fetch-depth: 0
 
-      - name: Set up Python
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
-        with:
-          python-version: "3.12"
-
-      - name: Install build dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install build==1.5.0 twine==7.0.0
-
       - name: Derive release version
         run: |
           TAG="$RELEASE_TAG"
@@ -46,8 +51,36 @@ jobs:
             exit 1
           fi
 
-      - name: Build package
-        run: python -m build
+      - name: Set package version
+        run: |
+          export PACKAGE_VERSION="${RELEASE_TAG#v}"
+          # Only the [package] version: dependency tables also start lines with "version =".
+          sed -i.bak "/^\[package\]/,/^\[/ s/^version = .*/version = \"${PACKAGE_VERSION}\"/" Cargo.toml
+          cargo metadata --format-version 1 > /dev/null
+
+      - name: Build wheel
+        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with:
+          maturin-version: v1.16.0
+          rust-toolchain: 1.100.0
+          target: ${{ matrix.target }}
+          manylinux: ${{ matrix.manylinux }}
+          args: --release --locked --out dist
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: wheel-${{ matrix.target }}
+          path: dist/*.whl
+  publish:
+    needs: wheels
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: wheel-*
+          merge-multiple: true
+          path: dist
+      - run: pip install twine==7.0.0
 
       - name: Check distribution metadata
         run: twine check dist/*
@@ -74,11 +107,6 @@ jobs:
           ref: ${{ env.RELEASE_TAG }}
           fetch-depth: 0
 
-      - name: Set up Python
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
-        with:
-          python-version: "3.12"
-
       - name: Render MCP Registry metadata
         run: |
           TAG="$RELEASE_TAG"
@@ -86,7 +114,7 @@ jobs:
             echo "Release tag $TAG must match vMAJOR.MINOR.PATCH" >&2
             exit 1
           fi
-          python scripts/render_server_json.py "${TAG#v}"
+          sed "s/__VERSION__/${TAG#v}/g" server.template.json > server.json
 
       - name: Install mcp-publisher
         env:

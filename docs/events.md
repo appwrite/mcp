@@ -1,8 +1,9 @@
 # Events
 
 > **Live on [mcp.appwrite.io](https://mcp.appwrite.io/)**, with webhook and
-> push delivery. Self-hosted HTTP deployments turn them on with the `--events`
-> and `--events-push` flags. The `stdio` transport has no Events.
+> push delivery. Self-hosted HTTP deployments turn them on by setting
+> `MCP_EVENTS_SEALING_KEYS`, and push delivery by also setting
+> `MCP_EVENTS_REDIS_URL`. The `stdio` transport has no Events.
 
 [MCP Events](https://developers.openai.com/plugins/build/mcp-events) let an MCP
 client subscribe to things that happen in an Appwrite project and hear about
@@ -15,17 +16,27 @@ delivery modes:
 | Mode | Method | For |
 | --- | --- | --- |
 | `webhook` | `events/subscribe` | Clients with a public HTTPS endpoint, such as ChatGPT: a signed POST per event. |
-| `push` | `events/stream` | Clients on a user's machine, such as Codex CLI or [`pi-mcp-events`](https://github.com/mikekelly/pi-mcp-events): events arrive on a request the client holds open. Behind its own flag; see [Push delivery](#push-delivery). |
+| `push` | `events/stream` | Clients on a user's machine, such as Codex CLI or [`pi-mcp-events`](https://github.com/mikekelly/pi-mcp-events): events arrive on a request the client holds open. Needs Redis; see [Push delivery](#push-delivery). |
 
 Each subscription is backed by one Appwrite webhook in the subscriber's
 project, so the MCP server keeps no subscription store.
 
-## Flag
+## Configuration
 
-[flags.md](flags.md#--events--mcp-events) shows how to turn the flag on locally
-and check it with `curl`.
+The hosted HTTP server serves Events when `MCP_EVENTS_SEALING_KEYS` is set, and
+push delivery when `MCP_EVENTS_REDIS_URL` is set as well. Keys that are set but
+invalid stop the server at startup. Without keys the server runs with no
+Events: neither capability is advertised, the `events/*` methods are unknown
+and the ingress route returns `404`.
 
-With the flag on, the server advertises the capability in both shapes that
+```bash
+MCP_PUBLIC_URL=http://localhost:8000 \
+MCP_EVENTS_SEALING_KEYS="k1:$(openssl rand -base64 32)" \
+MCP_EVENTS_REDIS_URL=redis://localhost:6379/0 \
+  cargo run --locked --release -- --transport http
+```
+
+With keys set, the server advertises the capability in both shapes that
 clients read today:
 
 | Where | Read by |
@@ -268,8 +279,7 @@ notifications, each with the request id in
 result is sent then. When the server ends the stream (termination, shutdown, token
 expiry) it sends the empty result `{"_meta": {}}` as the final frame.
 
-Push sits behind the `--events-push` flag
-([flags.md](flags.md#--events-push--push-delivery)) and needs a
+Push needs a
 Redis-protocol server (`MCP_EVENTS_REDIS_URL`): Dragonfly in the cluster, or
 Redis; the bus uses only `PUBLISH`, `SUBSCRIBE` and `PING`. `events/list` advertises
 `"delivery": ["webhook", "push"]` only when both are there; otherwise it
@@ -363,7 +373,7 @@ Each subscription is one Appwrite webhook in the subscriber's project. It points
 at `{MCP_PUBLIC_URL}/appwrite/webhooks/{subscription id}` and carries the sealed
 subscription envelope as its Basic auth password, so Appwrite hands the
 subscription back with every delivery and the server keeps no store. The route
-is mounted only with the events flag on and the HTTP transport, and it is not
+is mounted only when Events are configured on the HTTP transport, and it is not
 behind the bearer-token gate: the Appwrite signature is its authentication.
 
 For each delivery the ingress:
@@ -561,33 +571,15 @@ not reported.
 
 ## Testing
 
-Events are tested end to end in `tests/e2e/`: the real hosted app runs under
-uvicorn on a random localhost port, and the tests talk to it over HTTP exactly
-like ChatGPT does (`MCP-Protocol-Version: 2026-07-28`, `Mcp-Method`, `_meta`).
-Only the OAuth token verifier is stubbed, because Cloud OAuth is not reachable
-from CI. The suite needs no credentials and runs on every PR:
+Install `redis-server` on PATH and run the [hosted Events tests](../tests/e2e/hosted/events.rs).
 
 ```bash
-uv run --group e2e python -m unittest discover -s tests/e2e -v
+cargo test --locked --test e2e hosted::events
 ```
 
-The flows also play the parties around the server on localhost. An Appwrite
-REST emulator (`support.Cloud`) serves the resource reads and `/v1/webhooks`
-with Appwrite's scopes, error types and plan limit, so `events/subscribe` and
-`events/unsubscribe` write real webhooks into it. Appwrite's webhooks worker
-fires those stored webhooks, or hand-built ones, with recorded-shape bodies
-(`tests/e2e/fixtures/appwrite/`) at the real ingress, and deliveries go through
-the real dispatcher and egress to an HTTPS receiver that answers the
-verification handshake and checks every request with the official
-`standardwebhooks` library. Counters are read from the server's real OTLP
-export.
-
-Push streams run against a real bus the suite starts on a random port:
-`dragonfly` when it is on `PATH`, as in CI (pinned to the version the clusters
-run), otherwise `redis-server` (`brew install redis` or
-`apt-get install redis-server`). Two server instances share it, so a stream
-opened on one receives what Appwrite delivers to the other.
-
-Live runs against Cloud staging and production (real OAuth tokens, real
-Appwrite webhooks) are done by hand; CI plays the server's surroundings
-locally.
+The tests run the HTTP server and Redis on loopback. A local issuer signs
+short-lived tokens and serves its public key. An Appwrite fixture stores the
+managed webhook. The tests sign deliveries, read SSE notifications, cancel a
+stream and check the final response on token expiry. They also verify the
+HTTP response and OTLP drop reasons after disconnecting the listener and
+stopping Redis. No cloud credentials are needed.
