@@ -22,6 +22,7 @@ clap = {version = "4", features=["derive","env"]}
 chrono = {version="0.4"}
 dotenvy = {version="0.15"}
 sha2 = {version="0.11"}
+strsim = {version="0.11"}
 base64 = {version="0.22"}
 uuid = {version="1",features=["v4"]}
 regex = {version="1"}

@@ -113,9 +113,20 @@ impl Index {
             .get(name)
             .map(|id| &self.routes[*id])
             .ok_or_else(|| {
-                format!(
-                    "Tool {name} was not found. Use appwrite_search_tools to find the right tool."
-                )
+                let mut close = self
+                    .ids
+                    .keys()
+                    .map(|known| (strsim::normalized_levenshtein(name, known), known.as_str()))
+                    .filter(|(score, _)| *score >= 0.6)
+                    .collect::<Vec<_>>();
+                close.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(b.1)));
+                let hint = if close.is_empty() {
+                    "Use appwrite_search_tools to find the right tool.".to_owned()
+                } else {
+                    let names = close.iter().take(5).map(|c| c.1).collect::<Vec<_>>();
+                    format!("Closest matches: {}.", names.join(", "))
+                };
+                format!("Tool {name} was not found. {hint}")
             })
     }
     pub fn search(&self, a: &V) -> Result<String, String> {

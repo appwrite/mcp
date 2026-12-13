@@ -453,9 +453,14 @@ fn prepare(route: &Route, raw: &V) -> Response {
                 key = ids[0].clone();
             }
         }
-        let schema = props
-            .get(&key)
-            .ok_or_else(|| format!("Unsupported arguments for {}: {name}.", route.name))?;
+        let schema = props.get(&key).ok_or_else(|| {
+            let allowed = props.keys().map(String::as_str).collect::<Vec<_>>();
+            format!(
+                "Unsupported arguments for {}: {name}. Allowed arguments: {}.",
+                route.name,
+                allowed.join(", ")
+            )
+        })?;
         if let Some(existing) = values.get(&key) {
             if existing == v {
                 continue;
