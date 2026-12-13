@@ -355,10 +355,6 @@ struct Args {
     port: u16,
     #[arg(long, env = "MCP_CONSOLE_URL", default_value = "")]
     console_url: String,
-    #[arg(long, env = "MCP_EVENTS", default_value = "")]
-    events: String,
-    #[arg(long, env = "MCP_EVENTS_PUSH", default_value = "")]
-    events_push: String,
 }
 #[tokio::main(worker_threads = 4)]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {

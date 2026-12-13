@@ -324,11 +324,7 @@ pub async fn serve(server: Server, args: Args) -> Result<(), Box<dyn std::error:
     let router = Router::new()
         .route_service("/", service(server.clone()))
         .route_service("/mcp", service(server.clone()));
-    let (router, ingress) = if events::flag(&args.events) {
-        events::install(router, server.clone(), public.clone(), &args.events_push)?
-    } else {
-        (router, Router::new())
-    };
+    let (router, ingress) = events::install(router, server.clone(), public.clone())?;
     let mut router = router
         .route_layer(axum::middleware::from_fn(telemetry::message))
         .route_layer(from_fn_with_state(provider.clone(), require))

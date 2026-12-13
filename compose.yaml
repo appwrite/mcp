@@ -18,8 +18,6 @@ services:
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
       SENTRY_DSN: ${SENTRY_DSN:-}
       SENTRY_ENVIRONMENT: ${SENTRY_ENVIRONMENT:-development}
-      MCP_EVENTS: ${MCP_EVENTS:-}
-      MCP_EVENTS_PUSH: ${MCP_EVENTS_PUSH:-}
       MCP_EVENTS_SEALING_KEYS: ${MCP_EVENTS_SEALING_KEYS:-}
       MCP_EVENTS_REDIS_URL: redis://dragonfly:6379/0
     depends_on:
@@ -32,7 +30,7 @@ services:
       retries: 3
       start_period: 10s
 
-  # Carries push events between replicas (MCP_EVENTS_PUSH), as in the cluster;
+  # Carries push events between replicas, as in the cluster;
   # any Redis-protocol server works. See docs/events.md.
   dragonfly:
     image: docker.dragonflydb.io/dragonflydb/dragonfly:v2.0.0

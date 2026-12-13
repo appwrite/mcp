@@ -1,8 +1,9 @@
 # Events
 
 > **Live on [mcp.appwrite.io](https://mcp.appwrite.io/)**, with webhook and
-> push delivery. Self-hosted HTTP deployments turn them on with the `--events`
-> and `--events-push` flags. The `stdio` transport has no Events.
+> push delivery. Self-hosted HTTP deployments turn them on by setting
+> `MCP_EVENTS_SEALING_KEYS`, and push delivery by also setting
+> `MCP_EVENTS_REDIS_URL`. The `stdio` transport has no Events.
 
 [MCP Events](https://developers.openai.com/plugins/build/mcp-events) let an MCP
 client subscribe to things that happen in an Appwrite project and hear about
@@ -15,17 +16,27 @@ delivery modes:
 | Mode | Method | For |
 | --- | --- | --- |
 | `webhook` | `events/subscribe` | Clients with a public HTTPS endpoint, such as ChatGPT: a signed POST per event. |
-| `push` | `events/stream` | Clients on a user's machine, such as Codex CLI or [`pi-mcp-events`](https://github.com/mikekelly/pi-mcp-events): events arrive on a request the client holds open. Behind its own flag; see [Push delivery](#push-delivery). |
+| `push` | `events/stream` | Clients on a user's machine, such as Codex CLI or [`pi-mcp-events`](https://github.com/mikekelly/pi-mcp-events): events arrive on a request the client holds open. Needs Redis; see [Push delivery](#push-delivery). |
 
 Each subscription is backed by one Appwrite webhook in the subscriber's
 project, so the MCP server keeps no subscription store.
 
-## Flag
+## Configuration
 
-[flags.md](flags.md#--events--mcp-events) shows how to turn the flag on locally
-and check it with `curl`.
+The hosted HTTP server serves Events when `MCP_EVENTS_SEALING_KEYS` is set, and
+push delivery when `MCP_EVENTS_REDIS_URL` is set as well. Keys that are set but
+invalid stop the server at startup. Without keys the server runs with no
+Events: neither capability is advertised, the `events/*` methods are unknown
+and the ingress route returns `404`.
 
-With the flag on, the server advertises the capability in both shapes that
+```bash
+MCP_PUBLIC_URL=http://localhost:8000 \
+MCP_EVENTS_SEALING_KEYS="k1:$(openssl rand -base64 32)" \
+MCP_EVENTS_REDIS_URL=redis://localhost:6379/0 \
+  cargo run --locked --release -- --transport http
+```
+
+With keys set, the server advertises the capability in both shapes that
 clients read today:
 
 | Where | Read by |
@@ -268,8 +279,7 @@ notifications, each with the request id in
 result is sent then. When the server ends the stream (termination, shutdown, token
 expiry) it sends the empty result `{"_meta": {}}` as the final frame.
 
-Push sits behind the `--events-push` flag
-([flags.md](flags.md#--events-push--push-delivery)) and needs a
+Push needs a
 Redis-protocol server (`MCP_EVENTS_REDIS_URL`): Dragonfly in the cluster, or
 Redis; the bus uses only `PUBLISH`, `SUBSCRIBE` and `PING`. `events/list` advertises
 `"delivery": ["webhook", "push"]` only when both are there; otherwise it
@@ -363,7 +373,7 @@ Each subscription is one Appwrite webhook in the subscriber's project. It points
 at `{MCP_PUBLIC_URL}/appwrite/webhooks/{subscription id}` and carries the sealed
 subscription envelope as its Basic auth password, so Appwrite hands the
 subscription back with every delivery and the server keeps no store. The route
-is mounted only with the events flag on and the HTTP transport, and it is not
+is mounted only when Events are configured on the HTTP transport, and it is not
 behind the bearer-token gate: the Appwrite signature is its authentication.
 
 For each delivery the ingress:

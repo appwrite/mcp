@@ -38,9 +38,9 @@ docker compose up --build
 > then move it first, then remove the old one 25 hours after that reached every
 > replica (see "Key rotation" in [events.md](events.md)).
 
-> MCP Events push delivery (`--events-push`) routes events between replicas
+> MCP Events push delivery routes events between replicas
 > through a Redis-protocol server (Dragonfly in the cluster) at
-> `MCP_EVENTS_REDIS_URL`. Compose runs Dragonfly and points the server at it; see [flags.md](flags.md#--events-push--push-delivery).
+> `MCP_EVENTS_REDIS_URL`. Compose runs Dragonfly and points the server at it; see [events.md](events.md#push-delivery).
 
 **Hosted HTTP with Cargo**
 

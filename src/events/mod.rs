@@ -1,4 +1,4 @@
-//! HTTP-only MCP event extension. Protocol methods run inside bearer validation.
+//! HTTP-only MCP event extension, served when sealing keys are configured. Protocol methods run inside bearer validation.
 //! Ingress has its own bound envelope and signature verification.
 mod delivery;
 mod envelope;
@@ -51,32 +51,22 @@ fn patterns(spec: &V, a: &V) -> Option<Vec<String>> {
         .map(|t| expand(t.as_str()?, a))
         .collect()
 }
-pub fn flag(value: &str) -> bool {
-    matches!(
-        value.trim().to_ascii_lowercase().as_str(),
-        "1" | "true" | "yes" | "on"
-    )
-}
+// Events are served when sealing keys are configured, and push delivery when a
+// Redis URL is too. Keys that are set but unusable stop the server.
 pub fn install(
     router: Router,
     server: Server,
     public: String,
-    push: &str,
 ) -> Result<(Router, Router), &'static str> {
-    let bus = if flag(push) {
-        env::var("MCP_EVENTS_REDIS_URL")
-            .ok()
-            .and_then(|url| redis::Client::open(url).ok())
-    } else {
-        None
+    let setting = |name| env::var(name).ok().filter(|value| !value.trim().is_empty());
+    let Some(keys) = setting("MCP_EVENTS_SEALING_KEYS") else {
+        return Ok((router, Router::new()));
     };
+    let bus = setting("MCP_EVENTS_REDIS_URL").and_then(|url| redis::Client::open(url).ok());
     let events = Arc::new(Events {
         server,
         public,
-        keys: env::var("MCP_EVENTS_SEALING_KEYS")
-            .ok()
-            .and_then(|s| envelope::Keyring::parse(&s))
-            .ok_or("Events requires valid MCP_EVENTS_SEALING_KEYS")?,
+        keys: envelope::Keyring::parse(&keys).ok_or("Invalid MCP_EVENTS_SEALING_KEYS")?,
         reads: Semaphore::new(16),
         pending: Mutex::default(),
         streams: Mutex::default(),

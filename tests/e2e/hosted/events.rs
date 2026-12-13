@@ -9,28 +9,22 @@ use std::process::Stdio;
 pub(super) fn configure(cmd: &mut Command, redis: &str) {
     let mut key = [0u8; 32];
     SystemRandom::new().fill(&mut key).unwrap();
-    cmd.env("MCP_EVENTS", "true")
-        .env("MCP_EVENTS_PUSH", "true")
-        .env("MCP_EVENTS_REDIS_URL", redis)
-        .env(
-            "MCP_EVENTS_SEALING_KEYS",
-            format!("fixture:{}", STANDARD.encode(key)),
-        );
+    cmd.env("MCP_EVENTS_REDIS_URL", redis).env(
+        "MCP_EVENTS_SEALING_KEYS",
+        format!("fixture:{}", STANDARD.encode(key)),
+    );
 }
 
 #[tokio::test]
 async fn rejects_invalid_sealing_keys() {
     let api = wiremock::MockServer::start().await;
-    for keys in [None, Some("fixture:invalid")] {
+    for keys in ["fixture:invalid", "fixture"] {
         let mut cmd = server(&format!("{}/v1", api.uri()));
         cmd.args(["--transport", "http"])
             .env("HOST", "127.0.0.1")
             .env("PORT", "0")
             .env("MCP_PUBLIC_URL", "http://127.0.0.1")
-            .env("MCP_EVENTS", "true");
-        if let Some(keys) = keys {
-            cmd.env("MCP_EVENTS_SEALING_KEYS", keys);
-        }
+            .env("MCP_EVENTS_SEALING_KEYS", keys);
         let output = timeout(Duration::from_secs(15), cmd.output())
             .await
             .unwrap()

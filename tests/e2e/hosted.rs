@@ -440,6 +440,21 @@ async fn scoped_context_analytics_and_thumbnails() {
 #[tokio::test]
 async fn focused_project_fallback_and_hosted_error_reporting() {
     let mut host = Hosted::start(None).await;
+    // Without sealing keys the server starts and offers no Events.
+    let events: V = host
+        .rpc("", &host.token, "events/list", json!({}))
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert!(events["error"].is_object(), "{events}");
+    let ingress = host
+        .http
+        .post(format!("{}appwrite/webhooks/sub_0", host.url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ingress.status(), 404);
     let args = json!({"project_id":"unlisted","include_services":false});
     let context = host.call(&host.token, "appwrite_get_context", args).await;
     let data: V = serde_json::from_str(text(&context)).unwrap();
