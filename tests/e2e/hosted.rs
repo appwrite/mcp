@@ -95,7 +95,7 @@ impl Hosted {
         #[cfg(unix)]
         {
             let status = Command::new("kill")
-                .args(["-INT", &self.child.id().unwrap().to_string()])
+                .args(["-TERM", &self.child.id().unwrap().to_string()])
                 .status()
                 .await
                 .unwrap();
@@ -194,6 +194,56 @@ async fn check_oauth(host: &Hosted) {
             401
         );
     }
+    // A browser preflights without credentials and must be able to read the challenge.
+    let preflight = host
+        .http
+        .request(reqwest::Method::OPTIONS, &host.url)
+        .header("origin", "https://client.example")
+        .header("access-control-request-method", "POST")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(preflight.status(), 204);
+    assert_eq!(preflight.headers()["access-control-allow-origin"], "*");
+    assert!(
+        preflight.headers()["access-control-allow-headers"]
+            .to_str()
+            .unwrap()
+            .contains("Mcp-Method")
+    );
+    let challenge = host.rpc("", "", "tools/list", json!({})).await;
+    assert_eq!(challenge.headers()["access-control-allow-origin"], "*");
+    assert!(
+        challenge.headers()["access-control-expose-headers"]
+            .to_str()
+            .unwrap()
+            .contains("WWW-Authenticate")
+    );
+    // An older client names the method only in the body.
+    let legacy = host
+        .http
+        .post(&host.url)
+        .bearer_auth(&host.token)
+        .header("accept", "application/json, text/event-stream")
+        .header("origin", "https://client.example")
+        .json(
+            &json!({"id":1,"jsonrpc":"2.0","method":"initialize","params":{
+            "protocolVersion":"2025-06-18","capabilities":{},
+            "clientInfo":{"name":"fixture","version":"1"}}}),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(legacy.status(), 200);
+    assert_eq!(legacy.headers()["access-control-allow-origin"], "*");
+    let unknown = json!({"name":"appwrite_call_tool","arguments":{"tool_name":"storage_teleport"}});
+    let reply: V = host
+        .rpc("", &host.token, "tools/call", unknown)
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(reply["result"]["isError"], true, "{reply}");
     let tools = result(host.rpc("mcp", &host.token, "tools/list", json!({})).await).await;
     assert!(
         tools["tools"]
@@ -248,6 +298,9 @@ async fn check_oauth(host: &Hosted) {
                 "mcp.tool.calls",
                 "client_id",
                 "tool_name",
+                "initialize",
+                "mcp.tool.hallucination",
+                "storage_teleport",
             ],
             &host.token,
         )

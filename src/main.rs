@@ -251,7 +251,7 @@ impl ServerHandler for Server {
             r=self.dispatch(&p.name,&args,&params,&ctx)=>r.unwrap_or_else(|e|json!({"content":[text(e)],"isError":true})),
         };
         if let Some(t) = timer {
-            t.finish(&result);
+            t.finish(&p.name, &args, &params, &result);
         }
         self.stamp(&ctx, &mut result);
         if result.get("inputRequests").is_some() {

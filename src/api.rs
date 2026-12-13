@@ -604,11 +604,11 @@ impl State {
             "/avatars/browsers/chrome?width=1&height=1",
             "/analytics/properties",
         ] {
-            if send(self.account.request(self, Method::GET, path))
-                .await
-                .is_ok()
-            {
-                return Ok(());
+            match checked_send(self.account.request(self, Method::GET, path)).await {
+                Ok(_) => return Ok(()),
+                // An unreachable endpoint fails every probe the same way.
+                Err(failure) if failure.code == 0 => break,
+                Err(_) => {}
             }
         }
         Err("Could not validate Appwrite access. Check APPWRITE_ENDPOINT, APPWRITE_PROJECT_ID and APPWRITE_API_KEY.".into())

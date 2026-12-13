@@ -34,9 +34,20 @@ impl Provider {
         {
             return Some(v.clone());
         }
-        let doc: V = self
-            .client
-            .get(format!("{}/.well-known/openid-configuration", self.issuer))
+        let url = format!("{}/.well-known/openid-configuration", self.issuer);
+        let fresh = self
+            .fetch::<V>(&url)
+            .await
+            .filter(|doc| doc["issuer"] == self.issuer && doc["jwks_uri"].is_string());
+        // An issuer outage must not reject every caller: keep serving the last
+        // good document, and wait a full interval before asking again.
+        let doc = fresh.or_else(|| cache.take().map(|(_, doc)| doc))?;
+        *cache = Some((Instant::now(), doc.clone()));
+        Some(doc)
+    }
+    async fn fetch<T: DeserializeOwned>(&self, url: &str) -> Option<T> {
+        self.client
+            .get(url)
             .send()
             .await
             .ok()?
@@ -44,12 +55,7 @@ impl Provider {
             .ok()?
             .json()
             .await
-            .ok()?;
-        if doc["issuer"] != self.issuer || !doc["jwks_uri"].is_string() {
-            return None;
-        }
-        *cache = Some((Instant::now(), doc.clone()));
-        Some(doc)
+            .ok()
     }
     async fn verify(&self, token: &str) -> Option<Verified> {
         let header = decode_header(token).ok()?;
@@ -65,17 +71,8 @@ impl Provider {
                 || t.elapsed() > Duration::from_secs(300)
                 || (t.elapsed() > Duration::from_secs(3) && keys.find(&kid).is_none())
         }) {
-            let set = self
-                .client
-                .get(url)
-                .send()
-                .await
-                .ok()?
-                .error_for_status()
-                .ok()?
-                .json()
-                .await
-                .ok()?;
+            let fresh = self.fetch::<JwkSet>(url).await;
+            let set = fresh.or_else(|| keys.take().map(|(_, _, set)| set))?;
             *keys = Some((Instant::now(), url.into(), set));
         }
         let key = DecodingKey::from_jwk(keys.as_ref()?.2.find(&kid)?).ok()?;
@@ -105,16 +102,8 @@ impl Provider {
             return Some(scopes.clone());
         }
         let doc = self
-            .client
-            .get(format!("{}/console/scopes/{kind}", self.endpoint))
-            .send()
-            .await
-            .ok()?
-            .error_for_status()
-            .ok()?
-            .json::<V>()
-            .await
-            .ok()?;
+            .fetch::<V>(&format!("{}/console/scopes/{kind}", self.endpoint))
+            .await?;
         let ids = doc["scopes"]
             .as_array()?
             .iter()
@@ -245,6 +234,55 @@ async fn require(
     )
         .into_response()
 }
+// Browser MCP clients preflight every request and must be able to read the
+// 401 challenge, so answer OPTIONS before authentication.
+async fn cors(req: Request, next: Next) -> axum::response::Response {
+    let mut response = if req.method() == axum::http::Method::OPTIONS {
+        StatusCode::NO_CONTENT.into_response()
+    } else {
+        next.run(req).await
+    };
+    for (name, value) in [
+        (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*"),
+        (
+            header::ACCESS_CONTROL_ALLOW_METHODS,
+            "GET, POST, DELETE, OPTIONS",
+        ),
+        (
+            header::ACCESS_CONTROL_ALLOW_HEADERS,
+            "Authorization, Content-Type, Mcp-Session-Id, Mcp-Protocol-Version, Mcp-Method, Mcp-Name",
+        ),
+        (
+            header::ACCESS_CONTROL_EXPOSE_HEADERS,
+            "Mcp-Session-Id, WWW-Authenticate, Link",
+        ),
+    ] {
+        response
+            .headers_mut()
+            .insert(name, header::HeaderValue::from_static(value));
+    }
+    response
+}
+// Kubernetes stops a pod with SIGTERM, which a process running as PID 1
+// ignores unless it installs a handler.
+async fn shutdown() {
+    let interrupt = async {
+        if tokio::signal::ctrl_c().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    };
+    #[cfg(unix)]
+    if let Ok(mut terminate) =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+    {
+        tokio::select! {
+            _ = interrupt => {}
+            _ = terminate.recv() => {}
+        }
+        return;
+    }
+    interrupt.await;
+}
 pub async fn serve(server: Server, args: Args) -> Result<(), Box<dyn std::error::Error>> {
     telemetry::init(server.0.info.server_info.version.clone()).await;
     let public = env::var("MCP_PUBLIC_URL")
@@ -349,7 +387,7 @@ pub async fn serve(server: Server, args: Args) -> Result<(), Box<dyn std::error:
                     doc["authorization_endpoint"] =
                         json!(format!("{}/oauth2/authorize", provider.public));
                 }
-                ([(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")], Json(doc))
+                Json(doc)
             })
             .ok_or(StatusCode::BAD_GATEWAY)
     });
@@ -383,15 +421,12 @@ pub async fn serve(server: Server, args: Args) -> Result<(), Box<dyn std::error:
         .route(
             "/.well-known/openai-apps-challenge",
             get(|| async { "Fv03Eal-vV7p7oIpvL3y2bRKrxVBJrSmscrDOdsVRuk" }),
-        );
+        )
+        .layer(axum::middleware::from_fn(cors));
     let listener = tokio::net::TcpListener::bind((args.host.as_str(), args.port)).await?;
     eprintln!("Appwrite MCP ready on {}", listener.local_addr()?);
     axum::serve(listener, app)
-        .with_graceful_shutdown(async {
-            if tokio::signal::ctrl_c().await.is_err() {
-                std::future::pending::<()>().await;
-            }
-        })
+        .with_graceful_shutdown(shutdown())
         .await?;
     Ok(())
 }

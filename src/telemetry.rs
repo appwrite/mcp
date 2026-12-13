@@ -1,6 +1,12 @@
 //! Hosted-only OTLP metrics and Sentry error reporting. User inputs never become unbounded labels.
 use super::*;
-use axum::{extract::Request, middleware::Next, response::Response as HttpResponse};
+use axum::{
+    body::{Body, to_bytes},
+    extract::Request,
+    http::{Method, StatusCode},
+    middleware::Next,
+    response::{IntoResponse, Response as HttpResponse},
+};
 use opentelemetry::{
     KeyValue as K,
     metrics::{Counter, Histogram, MeterProvider, UpDownCounter},
@@ -254,7 +260,34 @@ pub fn rejected() {
         );
     }
 }
-pub async fn message(req: Request, next: Next) -> HttpResponse {
+const METHODS: [&str; 13] = [
+    "tools/list",
+    "tools/call",
+    "resources/read",
+    "resources/list",
+    "resources/templates/list",
+    "initialize",
+    "ping",
+    "server/discover",
+    "notifications/initialized",
+    "events/list",
+    "events/subscribe",
+    "events/unsubscribe",
+    "events/stream",
+];
+fn known(method: &str) -> &'static str {
+    METHODS
+        .iter()
+        .find(|name| **name == method)
+        .copied()
+        .unwrap_or("unknown")
+}
+#[derive(serde::Deserialize)]
+struct Envelope<'a> {
+    #[serde(borrow)]
+    method: Option<std::borrow::Cow<'a, str>>,
+}
+pub async fn message(mut req: Request, next: Next) -> HttpResponse {
     let Some(m) = METRICS.get() else {
         return next.run(req).await;
     };
@@ -265,27 +298,22 @@ pub async fn message(req: Request, next: Next) -> HttpResponse {
         .and_then(|s| s.to_str().ok())
         .map(client)
         .unwrap_or("unknown");
-    let method = req
+    let mut method = req
         .headers()
         .get("mcp-method")
         .and_then(|s| s.to_str().ok())
-        .unwrap_or("unknown");
-    let method = match method {
-        "tools/list"
-        | "tools/call"
-        | "resources/read"
-        | "resources/list"
-        | "resources/templates/list"
-        | "initialize"
-        | "ping"
-        | "server/discover"
-        | "notifications/initialized"
-        | "events/list"
-        | "events/subscribe"
-        | "events/unsubscribe"
-        | "events/stream" => method.to_owned(),
-        _ => "unknown".into(),
-    };
+        .map_or("unknown", known);
+    // Clients older than 2026-07-28 send no Mcp-Method header.
+    if method == "unknown" && req.method() == Method::POST {
+        let (parts, body) = req.into_parts();
+        let Ok(bytes) = to_bytes(body, 16 * 1024 * 1024).await else {
+            return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+        };
+        if let Ok(envelope) = serde_json::from_slice::<Envelope>(&bytes) {
+            method = envelope.method.as_deref().map_or("unknown", known);
+        }
+        req = Request::from_parts(parts, Body::from(bytes));
+    }
     let length = |h: &axum::http::HeaderMap, direction: &'static str| {
         if let Some(size) = h
             .get("content-length")
@@ -350,10 +378,86 @@ impl Tool {
             start: Instant::now(),
         })
     }
-    pub fn finish(self, result: &V) {
+    pub fn finish(self, tool: &str, a: &V, params: &V, result: &V) {
         let m = self.metrics;
         let error = result["isError"] == true;
-        let status = K::new("status", if error { "error" } else { "success" });
+        let outcome = if error { "error" } else { "success" };
+        let status = K::new("status", outcome);
+        let count = |name: &'static str, mut labels: Vec<K>| {
+            labels.push(self.client.clone());
+            m.counters[name].add(1, &labels);
+        };
+        // A label is a registered name or a bounded stand-in, never raw input.
+        let listed = |value: &V, names: &[&str]| {
+            let value = string(value);
+            if names.contains(&value) {
+                value.to_owned()
+            } else {
+                "invalid".into()
+            }
+        };
+        let attempted = if self.name.value.as_str() == "unknown" {
+            tool
+        } else if self.catalog.value.as_str() == "unknown" && tool.ends_with("_tool") {
+            string(arg(a, "tool_name"))
+        } else {
+            ""
+        };
+        if !attempted.is_empty() {
+            let name = attempted
+                .chars()
+                .take(64)
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || c == '_' {
+                        c
+                    } else {
+                        '_'
+                    }
+                })
+                .collect::<String>();
+            count("tool.hallucination", vec![K::new("attempted_tool", name)]);
+        }
+        let action = string(&params["inputResponses"]["confirm"]["action"]);
+        if result.get("inputRequests").is_some() {
+            count("elicitation", vec![K::new("outcome", "offered")]);
+        } else if !action.is_empty() {
+            let answer = match action {
+                "accept" => "accepted",
+                "cancel" => "cancelled",
+                _ => "declined",
+            };
+            count("elicitation", vec![K::new("outcome", answer)]);
+        }
+        match tool {
+            "appwrite_search_tools"
+                if string(&result["content"][0]["text"]).starts_with("No Appwrite tools") =>
+            {
+                count("tool.search.empty", vec![])
+            }
+            "appwrite_show" => {
+                let origin = if params["_meta"]["io.appwrite/origin"] == "view" {
+                    "view"
+                } else {
+                    "model"
+                };
+                count(
+                    "apps.views",
+                    vec![
+                        K::new("view", listed(&a["view"], &views::VIEWS)),
+                        K::new("origin", origin),
+                        status.clone(),
+                    ],
+                )
+            }
+            "appwrite_view_write" => count(
+                "apps.writes",
+                vec![
+                    K::new("action", listed(&a["tool_name"], &views::WRITES)),
+                    status.clone(),
+                ],
+            ),
+            _ => {}
+        }
         let attrs = std::slice::from_ref(&self.name);
         m.hist["tool.duration"].record(self.start.elapsed().as_secs_f64(), attrs);
         m.counters["tool.calls"].add(1, &[self.name.clone(), self.client.clone(), status]);

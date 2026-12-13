@@ -397,6 +397,23 @@ impl View<'_> {
         Ok(data)
     }
 }
+pub const VIEWS: [&str; 7] = [
+    "table",
+    "files",
+    "users",
+    "executions",
+    "usage",
+    "analytics",
+    "deployment",
+];
+pub const WRITES: [&str; 6] = [
+    "tables_db_update_row",
+    "functions_update_deployment_status",
+    "sites_update_deployment_status",
+    "users_update_status",
+    "users_update_labels",
+    "users_update_email_verification",
+];
 fn order() -> String {
     json!({"method":"orderDesc","attribute":"$createdAt"}).to_string()
 }
@@ -419,15 +436,7 @@ pub async fn call(
     };
     let (data, message) = if name == "appwrite_view_write" {
         let tool = string(&a["tool_name"]);
-        if !matches!(
-            tool,
-            "tables_db_update_row"
-                | "functions_update_deployment_status"
-                | "sites_update_deployment_status"
-                | "users_update_status"
-                | "users_update_labels"
-                | "users_update_email_verification"
-        ) {
+        if !WRITES.contains(&tool) {
             return Err("This write is not available in the Appwrite view.".into());
         }
         if a["confirm_write"] != true {
