@@ -35,4 +35,5 @@ The Rust SDK does not expose OpenAPI password annotations. Supplying
 CONSOLE_OPENAPI refreshes scripts/secret-fields.json from response property and
 array item formats. CI uses that metadata and verifies the fields exist on the
 pinned models. The generator follows nested SDK models for typed redaction.
-Only the raw fallback after failed model conversion uses all known secret names.
+A response field the pinned models do not declare is kept. Such a field, and the
+raw fallback after failed model conversion, are redacted by all known secret names.

@@ -204,7 +204,8 @@ async fn projections_and_model_scoped_redaction() {
     let api = MockServer::start().await;
     let selected = json!({"code":"product-code","uri":"catalog://item","secret":"ordinary-column"});
     let row = selected.clone();
-    let user = json!({"$id":"a","password":"fixture-only","prefs":{"code":"visible"}});
+    let user = json!({"$id":"a","password":"fixture-only","prefs":{"code":"visible"},
+        "unmodelled":{"kept":1,"apiSecret":"fixture-only"}});
     let respond = move |r: &Request| match r.url.path() {
         "/v1/users" => ok(json!({"total":1,"users":[user]})),
         "/v1/tablesdb/db/tables/table/rows"
@@ -250,8 +251,14 @@ async fn projections_and_model_scoped_redaction() {
     );
     assert_eq!(user["prefs"]["code"], "visible");
     assert_eq!(
-        session.read("users_list", json!({}), true).await["users"][0]["password"],
-        "fixture-only"
+        user["unmodelled"],
+        json!({"kept":1,"apiSecret":"[redacted]","apiSecretFingerprint":user["unmodelled"]["apiSecretFingerprint"]})
+    );
+    let revealed = session.read("users_list", json!({}), true).await;
+    assert_eq!(revealed["users"][0]["password"], "fixture-only");
+    assert_eq!(
+        revealed["users"][0]["unmodelled"],
+        json!({"kept":1,"apiSecret":"fixture-only"})
     );
     session.finish().await;
     authenticated_requests(&api).await;

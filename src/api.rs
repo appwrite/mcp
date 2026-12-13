@@ -92,6 +92,41 @@ fn model<T: DeserializeOwned + serde::Serialize>(data: &V) -> Response {
     let result = T::deserialize(data).map_err(|_| "Invalid Appwrite response model.")?;
     serde_json::to_value(result).map_err(|_| "Failed to serialize Appwrite result.".into())
 }
+// The pinned SDK models trail the API, so a field they do not declare is copied
+// back from the response. No model vouches for such a field: it is redacted by name.
+fn restore(
+    decoded: &mut V,
+    raw: &V,
+    secrets: Option<&HashSet<String>>,
+    names: &mut std::collections::BTreeSet<String>,
+) {
+    match (decoded, raw) {
+        (V::Object(decoded), V::Object(raw)) => {
+            let mut extra = serde_json::Map::new();
+            for (key, value) in raw {
+                match decoded.get_mut(key) {
+                    Some(known) => restore(known, value, secrets, names),
+                    None => {
+                        extra.insert(key.clone(), value.clone());
+                    }
+                }
+            }
+            let mut extra = V::Object(extra);
+            if let Some(secrets) = secrets {
+                result::redact(&mut extra, result::Policy::Raw(secrets), names);
+            }
+            if let V::Object(extra) = extra {
+                decoded.extend(extra);
+            }
+        }
+        (V::Array(decoded), V::Array(raw)) if decoded.len() == raw.len() => {
+            for (known, value) in decoded.iter_mut().zip(raw) {
+                restore(known, value, secrets, names);
+            }
+        }
+        _ => (),
+    }
+}
 fn selects_columns(arguments: &V) -> bool {
     arguments["queries"].as_array().is_some_and(|queries| {
         queries.iter().any(|q| match q {
@@ -792,11 +827,22 @@ impl State {
         let write = r.mutating;
         // A successful HTTP exchange must stay successful even on SDK drift.
         // Borrow for conversion so the original response is available on error.
+        let view = matches!(public, "appwrite_show" | "appwrite_view_write");
+        let hide = view || arg(a, "reveal_secrets") != true;
+        let mut names = std::collections::BTreeSet::new();
         let (mut payload, fallback) = if selects_columns(values) {
             (payload, false)
         } else {
             match decode_model(name, &payload) {
-                Ok(decoded) => (decoded, false),
+                Ok(mut decoded) => {
+                    restore(
+                        &mut decoded,
+                        &payload,
+                        hide.then_some(&self.secrets),
+                        &mut names,
+                    );
+                    (decoded, false)
+                }
                 Err(_) => {
                     if self.http {
                         telemetry::report_model_drift(name);
@@ -805,9 +851,7 @@ impl State {
                 }
             }
         };
-        let view = matches!(public, "appwrite_show" | "appwrite_view_write");
-        let mut names = std::collections::BTreeSet::new();
-        if view || arg(a, "reveal_secrets") != true {
+        if hide {
             if fallback {
                 result::redact(&mut payload, result::Policy::Raw(&self.secrets), &mut names);
             } else if let Some(model) = response_model(name) {
