@@ -250,6 +250,19 @@ async fn check_oauth(host: &Hosted) {
         .unwrap();
     assert_eq!(legacy.status(), 200);
     assert_eq!(legacy.headers()["access-control-allow-origin"], "*");
+    // It cannot say what it renders on a later request, so the views are offered.
+    let listed = host
+        .http
+        .post(&host.url)
+        .bearer_auth(&host.token)
+        .header("accept", "application/json, text/event-stream")
+        .header("mcp-protocol-version", "2025-06-18")
+        .json(&json!({"id":1,"jsonrpc":"2.0","method":"tools/list","params":{}}))
+        .send()
+        .await
+        .unwrap();
+    let listed = result(listed).await.to_string();
+    assert!(listed.contains("appwrite_show"), "{listed}");
     let unknown = json!({"name":"appwrite_call_tool","arguments":{"tool_name":"storage_teleport"}});
     let reply: V = host
         .rpc("", &host.token, "tools/call", unknown)

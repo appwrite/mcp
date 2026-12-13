@@ -68,8 +68,16 @@ fn modern(ctx: &Ctx) -> bool {
     ctx.protocol_version()
         .is_some_and(|p| p.as_str() >= ProtocolVersion::V_2026_07_28.as_str())
 }
-fn apps(ctx: &Ctx) -> usize {
-    usize::from(ctx.client_capabilities().is_none_or(|caps| {
+/// The hosted server keeps no session, so before 2026-07-28 it never learns a
+/// host's capabilities: rmcp then reports empty ones, which would hide the views
+/// from every such host. Only what the request itself carries counts there.
+fn apps(ctx: &Ctx, http: bool) -> usize {
+    let capabilities = if http {
+        ctx.meta.client_capabilities()
+    } else {
+        ctx.client_capabilities()
+    };
+    usize::from(capabilities.is_none_or(|caps| {
         caps.extensions
             .as_ref()
             .and_then(|ext| ext.get("io.modelcontextprotocol/ui"))
@@ -163,7 +171,7 @@ impl Server {
             Some(state.account.clone())
         };
         match name {
-            "appwrite_show" | "appwrite_view_write" if apps(ctx) == 1 => {
+            "appwrite_show" | "appwrite_view_write" if apps(ctx, state.http) == 1 => {
                 views::call(
                     state,
                     account.as_ref().ok_or(NO_PROJECT)?,
@@ -221,7 +229,7 @@ impl ServerHandler for Server {
         _: Option<PaginatedRequestParams>,
         ctx: Ctx,
     ) -> Result<ListToolsResult, ErrorData> {
-        let mut result = self.0.tools[apps(&ctx)].clone();
+        let mut result = self.0.tools[apps(&ctx, self.0.http)].clone();
         if self.1 {
             result.tools.retain(|t| t.name == "appwrite_search_docs");
         }
@@ -276,7 +284,7 @@ impl ServerHandler for Server {
         if self.1 {
             return Err(ErrorData::method_not_found::<ListResourcesRequestMethod>());
         }
-        let mut r = self.0.resources[apps(&ctx)].clone();
+        let mut r = self.0.resources[apps(&ctx, self.0.http)].clone();
         for (uri, name, body) in self.0.store.lock().await.iter() {
             r.resources.push(typed(json!({"uri":uri,"name":format!("{name} result"),"description":"Stored Appwrite tool result. Read this resource to inspect the full output.","mimeType":"application/json","size":body.len()}))?);
         }
