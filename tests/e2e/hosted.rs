@@ -194,6 +194,17 @@ async fn check_oauth(host: &Hosted) {
             401
         );
     }
+    let metadata: V = host
+        .http
+        .get(format!("{}.well-known/oauth-protected-resource", host.url))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(metadata["authorization_servers"], json!([fixture::ISSUER]));
+    assert_eq!(metadata["scopes_supported"], json!(["project:users.read"]));
     // A browser preflights without credentials and must be able to read the challenge.
     let preflight = host
         .http

@@ -38,12 +38,22 @@ impl Provider {
         let fresh = self
             .fetch::<V>(&url)
             .await
-            .filter(|doc| doc["issuer"] == self.issuer && doc["jwks_uri"].is_string());
+            .filter(|doc| self.regional(string(&doc["issuer"])) && doc["jwks_uri"].is_string());
         // An issuer outage must not reject every caller: keep serving the last
         // good document, and wait a full interval before asking again.
         let doc = fresh.or_else(|| cache.take().map(|(_, doc)| doc))?;
         *cache = Some((Instant::now(), doc.clone()));
         Some(doc)
+    }
+    /// Appwrite Cloud answers discovery with the issuer of the region that
+    /// served it, so only the host may differ from the configured endpoint.
+    fn regional(&self, issuer: &str) -> bool {
+        let parse = |url: &str| reqwest::Url::parse(url).ok();
+        parse(issuer)
+            .zip(parse(&self.issuer))
+            .is_some_and(|(a, b)| {
+                a.scheme() == b.scheme() && a.path().trim_end_matches('/') == b.path()
+            })
     }
     async fn fetch<T: DeserializeOwned>(&self, url: &str) -> Option<T> {
         self.client
@@ -81,7 +91,7 @@ impl Provider {
         validation.leeway = 0;
         validation.validate_nbf = true;
         validation.set_required_spec_claims(&["exp", "aud", "iss"]);
-        validation.set_issuer(&[&self.issuer]);
+        validation.set_issuer(&[string(&doc["issuer"])]);
         validation.set_audience(&[
             self.public.clone(),
             format!("{}/", self.public),
@@ -369,9 +379,14 @@ pub async fn serve(server: Server, args: Args) -> Result<(), Box<dyn std::error:
         } else {
             "/"
         };
-        Json(
-            json!({"resource":format!("{}{suffix}",p.public),"authorization_servers":[if p.console.is_empty(){&p.issuer}else{&p.public}],"scopes_supported":p.scopes().await,"bearer_methods_supported":["header"]}),
-        )
+        let issuer = match p.discovery().await {
+            Some(doc) if p.console.is_empty() => string(&doc["issuer"]).to_owned(),
+            Some(_) => p.public.clone(),
+            None => return Err(StatusCode::BAD_GATEWAY),
+        };
+        Ok(Json(
+            json!({"resource":format!("{}{suffix}",p.public),"authorization_servers":[issuer],"scopes_supported":p.scopes().await,"bearer_methods_supported":["header"]}),
+        ))
     });
     let discovery = get(move || async move {
         provider

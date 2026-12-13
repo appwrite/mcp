@@ -9,6 +9,9 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as URL};
 use std::sync::{Arc, Mutex};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate, matchers::any};
 
+/// Appwrite Cloud names the serving region's host as issuer, not the configured endpoint.
+pub const ISSUER: &str = "http://region.test/v1/oauth2/console";
+
 pub struct Fixture {
     api: MockServer,
     key: RsaKeyPair,
@@ -25,7 +28,7 @@ impl Fixture {
         let keys = json!({"keys":[{"alg":"RS256","kid":"test","use":"sig","kty":"RSA",
             "n":URL.encode(public.modulus().big_endian_without_leading_zero()),
             "e":URL.encode(public.exponent().big_endian_without_leading_zero())}]});
-        let discovery = json!({"issuer":format!("{endpoint}/oauth2/console"),"jwks_uri":format!("{endpoint}/keys"),
+        let discovery = json!({"issuer":ISSUER,"jwks_uri":format!("{endpoint}/keys"),
             "scopes_supported":["project:users.read"]});
         let hook = Arc::new(Mutex::new(None));
         let stored = hook.clone();
@@ -80,7 +83,7 @@ impl Fixture {
 
     pub fn token(&self, sub: &str, aud: &str, lifetime: i64) -> String {
         let header = URL.encode(br#"{"alg":"RS256","kid":"test"}"#);
-        let claims = json!({"sub":sub,"aud":aud,"iss":format!("{}/oauth2/console",self.endpoint),
+        let claims = json!({"sub":sub,"aud":aud,"iss":ISSUER,
             "exp":chrono::Utc::now().timestamp()+lifetime});
         let message = format!("{header}.{}", URL.encode(claims.to_string()));
         let mut signature = vec![0; self.key.public_key().modulus_len()];
