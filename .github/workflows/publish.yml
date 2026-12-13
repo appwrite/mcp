@@ -54,7 +54,8 @@ jobs:
       - name: Build package
         run: |
           export PACKAGE_VERSION="${RELEASE_TAG#v}"
-          sed -i.bak "s/^version = .*/version = \"${PACKAGE_VERSION}\"/" Cargo.toml
+          # Only the [package] version: dependency tables also start lines with "version =".
+          sed -i.bak "/^\[package\]/,/^\[/ s/^version = .*/version = \"${PACKAGE_VERSION}\"/" Cargo.toml
           cargo metadata --format-version 1 > /dev/null
           maturin build --release --locked --out dist
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
