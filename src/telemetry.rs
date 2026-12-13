@@ -228,7 +228,7 @@ fn setup(version: String) -> bool {
         .with_unit("{session}")
         .with_callback(|o| {
             let now = Instant::now();
-            let mut ended = Vec::new();
+            let mut idle = Vec::new();
             let mut counts = HashMap::<&'static str, u64>::new();
             if let Ok(mut activity) = ACTIVITY.lock() {
                 activity.sessions.retain(|(client, _), (first, expiry)| {
@@ -236,18 +236,12 @@ fn setup(version: String) -> bool {
                         *counts.entry(client).or_default() += 1;
                         return true;
                     }
-                    // The session lasted until its idle window began.
-                    let last = expiry.checked_sub(WINDOW).unwrap_or(*first);
-                    ended.push((*client, last.saturating_duration_since(*first)));
+                    idle.push((*client, *first, *expiry));
                     false
                 });
             }
-            if let Some(m) = METRICS.get() {
-                for (client, duration) in ended {
-                    m.hist["session.duration"].record(duration.as_secs_f64(), &[]);
-                    m.counters["session.disconnects"]
-                        .add(1, &[K::new("client_id", client), K::new("reason", "idle")]);
-                }
+            for (client, first, expiry) in idle {
+                ended(client, first, expiry);
             }
             for (client, count) in counts {
                 o.observe(count, &[K::new("client_id", client)]);
@@ -323,17 +317,33 @@ fn active(client: &'static str, subject: &str, version: Option<&'static str>) ->
             .versions
             .insert((version, client, subject.into()), expiry);
     }
-    match activity.sessions.get_mut(&(client, subject.to_owned())) {
-        Some(session) => {
-            session.1 = expiry;
-            false
-        }
-        None => {
-            activity
-                .sessions
-                .insert((client, subject.into()), (now, expiry));
-            true
-        }
+    let previous = activity
+        .sessions
+        .get(&(client, subject.to_owned()))
+        .copied();
+    // A caller who returns after the idle window starts a new session, even
+    // when the gauge has not yet collected the old one.
+    let live = previous.filter(|(_, old)| *old > now);
+    let first = live.map_or(now, |(first, _)| first);
+    activity
+        .sessions
+        .insert((client, subject.into()), (first, expiry));
+    drop(activity);
+    if let Some((first, old)) = previous
+        && old <= now
+    {
+        ended(client, first, old);
+    }
+    live.is_none()
+}
+// The session lasted until its idle window began.
+fn ended(client: &'static str, first: Instant, expiry: Instant) {
+    if let Some(m) = METRICS.get() {
+        let last = expiry.checked_sub(WINDOW).unwrap_or(first);
+        let duration = last.saturating_duration_since(first);
+        m.hist["session.duration"].record(duration.as_secs_f64(), &[]);
+        m.counters["session.disconnects"]
+            .add(1, &[K::new("client_id", client), K::new("reason", "idle")]);
     }
 }
 pub fn subscription(
