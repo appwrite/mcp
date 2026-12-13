@@ -116,6 +116,8 @@ impl Index {
                 let mut close = self
                     .ids
                     .keys()
+                    // A name far longer than any tool is not a typo of one.
+                    .filter(|known| name.len() <= 2 * known.len())
                     .map(|known| (strsim::normalized_levenshtein(name, known), known.as_str()))
                     .filter(|(score, _)| *score >= 0.6)
                     .collect::<Vec<_>>();

@@ -271,6 +271,18 @@ async fn check_oauth(host: &Hosted) {
         .await
         .unwrap();
     assert_eq!(reply["result"]["isError"], true, "{reply}");
+    let typo = json!({"name":"appwrite_call_tool","arguments":{"tool_name":"storage_list_bucket"}});
+    let reply: V = host
+        .rpc("", &host.token, "tools/call", typo)
+        .await
+        .json()
+        .await
+        .unwrap();
+    let hint = text(&reply["result"]);
+    assert!(
+        hint.contains("Closest matches: storage_list_buckets"),
+        "{hint}"
+    );
     let missing = "appwrite://operator/results/none";
     let reply: V = host
         .post("", &host.token, "resources/read")
