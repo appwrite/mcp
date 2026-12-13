@@ -124,8 +124,8 @@ impl View<'_> {
         while let Some((index, result)) = previews.next().await {
             let response = match result {
                 Ok(response) => response,
-                Err(api::OperatorError::Ordinary(_)) => continue,
                 Err(api::OperatorError::ZeroRecovery(message)) => return Err(message),
+                Err(_) => continue,
             };
             let image = &response["content"][0];
             if image["type"] != "image" {
@@ -427,7 +427,7 @@ pub async fn call(
     a: &V,
     params: &V,
     ctx: &Ctx,
-) -> Response {
+) -> Result<V, api::OperatorError> {
     let view = View {
         state,
         account,
@@ -440,9 +440,9 @@ pub async fn call(
             return Err("This write is not available in the Appwrite view.".into());
         }
         if a["confirm_write"] != true {
-            return Err(format!(
+            return Err(api::OperatorError::Confirmation(format!(
                 "appwrite_view_write runs {tool} only with confirm_write=true."
-            ));
+            )));
         }
         let doc = match state.execute(Some(account), name, a, params, ctx).await? {
             api::Execution::Protocol(result) => return Ok(result),

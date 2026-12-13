@@ -244,6 +244,23 @@ async fn check_oauth(host: &Hosted) {
         .await
         .unwrap();
     assert_eq!(reply["result"]["isError"], true, "{reply}");
+    let missing = "appwrite://operator/results/none";
+    let reply: V = host
+        .post("", &host.token, "resources/read")
+        .header("mcp-name", missing)
+        .json(
+            &json!({"id":1,"jsonrpc":"2.0","method":"resources/read","params":{"uri":missing,
+            "_meta":{"io.modelcontextprotocol/protocolVersion":VERSION,
+                "io.modelcontextprotocol/clientInfo":{"name":"fixture","version":"1"},
+                "io.modelcontextprotocol/clientCapabilities":{}}}}),
+        )
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(reply["error"]["code"], -32602, "{reply}");
     let tools = result(host.rpc("mcp", &host.token, "tools/list", json!({})).await).await;
     assert!(
         tools["tools"]
@@ -300,6 +317,9 @@ async fn check_oauth(host: &Hosted) {
                 "tool_name",
                 "initialize",
                 "mcp.tool.hallucination",
+                "input_validation",
+                "mcp.jsonrpc.errors",
+                "InvalidParams",
             ],
             &host.token,
         )
@@ -469,5 +489,8 @@ async fn focused_project_fallback_and_hosted_error_reporting() {
     })
     .await
     .expect("hosted Sentry event");
+    host.fixture
+        .check_metrics(&["appwrite_4xx", "appwrite_5xx"], &host.token)
+        .await;
     host.stop().await;
 }

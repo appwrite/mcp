@@ -232,6 +232,7 @@ impl Account {
         Ok(acc)
     }
 }
+const FAILED: &str = "Appwrite request failed";
 // Keep Appwrite failures structured until the operator has checked Zero.
 struct Failure {
     code: u16,
@@ -256,7 +257,7 @@ impl From<appwrite_console::AppwriteError> for Failure {
 impl Failure {
     fn format(self) -> String {
         if self.code == 0 {
-            return format!("Appwrite request failed: {}", self.message);
+            return format!("{FAILED}: {}", self.message);
         }
         let kind = self.kind.map(|t| format!(", type={t}")).unwrap_or_default();
         let message = self
@@ -265,10 +266,7 @@ impl Failure {
             .chars()
             .take(500)
             .collect::<String>();
-        format!(
-            "Appwrite request failed (code={}{kind}): {message}",
-            self.code
-        )
+        format!("{FAILED} (code={}{kind}): {message}", self.code)
     }
 }
 
@@ -548,28 +546,66 @@ impl BoundRequest {
     }
 }
 
+// Why a tool call failed, so metrics can tell a caller's mistake from an outage.
 pub enum OperatorError {
-    Ordinary(String),
+    Confirmation(String),
+    WrongTool(String),
+    Input(String),
+    Upstream(u16, String),
+    TooLarge(String),
+    Internal(String),
     ZeroRecovery(String),
 }
 
+// A plain message describes input the caller can correct.
 impl From<String> for OperatorError {
     fn from(message: String) -> Self {
-        Self::Ordinary(message)
+        Self::Input(message)
     }
 }
 
 impl From<&str> for OperatorError {
     fn from(message: &str) -> Self {
-        Self::Ordinary(message.into())
+        Self::Input(message.into())
     }
 }
 
 impl From<OperatorError> for String {
     fn from(error: OperatorError) -> Self {
         match error {
-            OperatorError::Ordinary(message) | OperatorError::ZeroRecovery(message) => message,
+            OperatorError::Confirmation(message)
+            | OperatorError::WrongTool(message)
+            | OperatorError::Input(message)
+            | OperatorError::Upstream(_, message)
+            | OperatorError::TooLarge(message)
+            | OperatorError::Internal(message)
+            | OperatorError::ZeroRecovery(message) => message,
         }
+    }
+}
+
+impl OperatorError {
+    pub fn category(&self) -> &'static str {
+        match self {
+            Self::Confirmation(_) => "write_confirmation",
+            Self::WrongTool(_) => "wrong_call_tool",
+            Self::Input(_) => "input_validation",
+            Self::Upstream(400..500, _) | Self::ZeroRecovery(_) => "appwrite_4xx",
+            Self::Upstream(500..600, _) => "appwrite_5xx",
+            Self::TooLarge(_) => "response_too_large",
+            Self::Upstream(..) | Self::Internal(_) => "internal",
+        }
+    }
+    // Classify a message from `send`, which formats every Appwrite failure.
+    pub fn reported(message: String) -> Self {
+        let Some(rest) = message.strip_prefix(FAILED) else {
+            return Self::Input(message);
+        };
+        let code = rest
+            .strip_prefix(" (code=")
+            .and_then(|rest| rest.get(..3)?.parse().ok())
+            .unwrap_or(0);
+        Self::Upstream(code, message)
     }
 }
 
@@ -588,7 +624,7 @@ impl State {
         if self.http {
             telemetry::report_failure(failure.code);
         }
-        OperatorError::Ordinary(failure.format())
+        OperatorError::Upstream(failure.code, failure.format())
     }
 
     pub async fn validate(&self) -> Result<(), String> {
@@ -633,19 +669,22 @@ impl State {
             } else {
                 "appwrite_call_tool"
             };
-            return Err(format!(
+            return Err(OperatorError::WrongTool(format!(
                 "Tool {name} is {}. Call it through {through}.",
                 r.classification
-            )
-            .into());
+            )));
         }
         if write && arg(a, "confirm_write") != true {
-            return Err(format!(
+            return Err(OperatorError::Confirmation(format!(
                 "Tool {name} is {}. Re-run appwrite_call_write_tool with confirm_write=true if you intend to mutate Appwrite state.",
                 r.classification
-            ).into());
+            )));
         }
-        let why = if write { reason(a, r)? } else { "" };
+        let why = if write {
+            reason(a, r).map_err(OperatorError::Confirmation)?
+        } else {
+            ""
+        };
         let project = string(arg(a, "project_id"));
         let org = string(arg(a, "organization_id"));
         let environment = string(arg(a, "environment_id"));
@@ -663,7 +702,7 @@ impl State {
         let values = prepare(r, &raw)?;
         if write && r.approval {
             let msg = approval_message(r, a, &values, why);
-            if let Some(form) = approval(ctx, params, msg)? {
+            if let Some(form) = approval(ctx, params, msg).map_err(OperatorError::Confirmation)? {
                 return Ok(Execution::Protocol(form));
             }
         }
@@ -731,7 +770,11 @@ impl State {
                     sdk.call(method, &path, headers, Some(fields)).await
                 }
             }
-            Transport::CallBytes => return Err("Binary reads require streaming.".into()),
+            Transport::CallBytes => {
+                return Err(OperatorError::Internal(
+                    "Binary reads require streaming.".into(),
+                ));
+            }
         };
         match payload {
             Ok(data) => Ok(data),

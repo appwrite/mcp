@@ -12,7 +12,7 @@ mod telemetry;
 mod views;
 mod zero;
 
-use api::Account;
+use api::{Account, OperatorError};
 use catalog::Index;
 use clap::Parser;
 use rmcp::{
@@ -114,12 +114,18 @@ impl Server {
         }
     }
 
-    async fn dispatch(&self, name: &str, a: &V, params: &V, ctx: &Ctx) -> Response {
+    async fn dispatch(&self, name: &str, a: &V, params: &V, ctx: &Ctx) -> Result<V, OperatorError> {
         let state = &self.0;
         if name == "appwrite_search_docs"
             && let Some(docs) = &state.docs
         {
-            let payload = docs.find(a).await?;
+            let payload = docs.find(a).await.map_err(|message| {
+                if message.starts_with("query") || message.starts_with("limit") {
+                    OperatorError::Input(message)
+                } else {
+                    OperatorError::Internal(message)
+                }
+            })?;
             return Ok(if payload["results"] == json!([]) {
                 ok(format!(
                     "No documentation matched \"{}\". Try broader terms.",
@@ -132,15 +138,15 @@ impl Server {
             });
         }
         if self.1 {
-            return Err(format!("Unknown tool: {name}. Use appwrite_search_docs."));
+            return Err(format!("Unknown tool: {name}. Use appwrite_search_docs.").into());
         }
         if name == "appwrite_search_tools" {
-            return state.index.search(a).map(ok);
+            return Ok(ok(state.index.search(a)?));
         }
         let account = if let Some(lock) = &state.zero {
             let mut z = lock.lock().await;
             if name.ends_with("_zero_project") {
-                return z.call(state, name, a, params, ctx).await;
+                return Ok(z.call(state, name, a, params, ctx).await?);
             }
             z.account().ok()
         } else if state.http {
@@ -148,7 +154,7 @@ impl Server {
                 .extensions
                 .get::<axum::http::request::Parts>()
                 .and_then(|p| p.extensions.get::<auth::Verified>())
-                .ok_or("Missing verified OAuth identity")?;
+                .ok_or_else(|| OperatorError::Internal("Missing verified OAuth identity".into()))?;
             Some(Account {
                 bearer: Some(token.0.clone()),
                 ..state.account.clone()
@@ -171,18 +177,17 @@ impl Server {
             "appwrite_get_context" => state
                 .context(account.as_ref().ok_or(NO_PROJECT)?, a)
                 .await
-                .map(|v| ok(pretty(&v))),
+                .map(|v| ok(pretty(&v)))
+                .map_err(OperatorError::reported),
             "appwrite_call_tool" | "appwrite_call_write_tool" => state
                 .execute(account.as_ref(), name, a, params, ctx)
                 .await
-                .map(api::Execution::value)
-                .map_err(String::from),
-            "appwrite_send_feedback" if state.http => {
-                state
-                    .feedback(account.as_ref().ok_or(NO_PROJECT)?, a, ctx)
-                    .await
-            }
-            _ => Err(format!("Tool {name} not found")),
+                .map(api::Execution::value),
+            "appwrite_send_feedback" if state.http => state
+                .feedback(account.as_ref().ok_or(NO_PROJECT)?, a, ctx)
+                .await
+                .map_err(OperatorError::reported),
+            _ => Err(format!("Tool {name} not found").into()),
         }
     }
 }
@@ -246,12 +251,15 @@ impl ServerHandler for Server {
             .cloned()
             .unwrap_or_else(|| json!({}));
         let timer = telemetry::Tool::start(&self.0, &ctx, &p.name, &args);
-        let mut result = tokio::select! {
+        let outcome = tokio::select! {
             _=ctx.ct.cancelled()=>return Err(ErrorData::internal_error("Cancelled",None)),
-            r=self.dispatch(&p.name,&args,&params,&ctx)=>r.unwrap_or_else(|e|json!({"content":[text(e)],"isError":true})),
+            r=self.dispatch(&p.name,&args,&params,&ctx)=>r,
         };
+        let category = outcome.as_ref().err().map(OperatorError::category);
+        let mut result =
+            outcome.unwrap_or_else(|e| json!({"content":[text(String::from(e))],"isError":true}));
         if let Some(t) = timer {
-            t.finish(&p.name, &args, &params, &result);
+            t.finish(&p.name, &args, &params, &result, category);
         }
         self.stamp(&ctx, &mut result);
         if result.get("inputRequests").is_some() {

@@ -150,12 +150,10 @@ fn setup(version: String) -> bool {
         ("tool.errors", "{error}"),
         ("tool.hallucination", "{call}"),
         ("tool.search.empty", "{search}"),
-        ("tool.deprecated", "{call}"),
         ("elicitation", "{request}"),
         ("apps.views", "{call}"),
         ("apps.writes", "{call}"),
         ("token.usage", "{token}"),
-        ("session.disconnects", "{disconnect}"),
         ("events.ingress", "{delivery}"),
         ("events.deliveries", "{event}"),
         ("events.subscriptions", "{subscription}"),
@@ -170,7 +168,6 @@ fn setup(version: String) -> bool {
     }
     let mut hist = Histograms::new();
     for (name, unit) in [
-        ("session.duration", "s"),
         ("message.latency", "s"),
         ("message.size", "By"),
         ("tool.duration", "s"),
@@ -324,13 +321,41 @@ pub async fn message(mut req: Request, next: Next) -> HttpResponse {
         }
     };
     length(req.headers(), "input");
-    let resp = next.run(req).await;
-    length(resp.headers(), "output");
-    let outcome = if resp.status().is_success() {
-        "success"
-    } else {
-        "error"
-    };
+    let mut resp = next.run(req).await;
+    // A JSON-RPC error is a small JSON body, usually with HTTP 200. Results
+    // and streams pass through unread.
+    // The Content-Length header is added after this layer, so ask the body.
+    let size = axum::body::HttpBody::size_hint(resp.body()).exact();
+    if let Some(size) = size {
+        m.hist["message.size"].record(size as f64, &[K::new("direction", "output")]);
+    }
+    let small = size.is_some_and(|size| size <= 4096);
+    let mut code = (!resp.status().is_success()).then_some(-32603);
+    if small {
+        let (parts, body) = resp.into_parts();
+        let bytes = to_bytes(body, 4096).await.unwrap_or_default();
+        if let Ok(reply) = serde_json::from_slice::<V>(&bytes)
+            && let Some(error) = reply["error"]["code"].as_i64()
+        {
+            code = Some(error);
+        }
+        resp = HttpResponse::from_parts(parts, Body::from(bytes));
+    }
+    let outcome = if code.is_none() { "success" } else { "error" };
+    if let Some(code) = code {
+        let (code, name) = match code {
+            -32700 => ("-32700", "ParseError"),
+            -32600 => ("-32600", "InvalidRequest"),
+            -32601 => ("-32601", "MethodNotFound"),
+            -32602 => ("-32602", "InvalidParams"),
+            -32603 => ("-32603", "InternalError"),
+            _ => ("other", "ServerError"),
+        };
+        m.counters["jsonrpc.errors"].add(
+            1,
+            &[K::new("error_code", code), K::new("error_message", name)],
+        );
+    }
     if method == "initialize" {
         m.counters["handshake"].add(1, &[K::new("status", outcome), K::new("client_id", label)]);
     }
@@ -378,7 +403,7 @@ impl Tool {
             start: Instant::now(),
         })
     }
-    pub fn finish(self, tool: &str, a: &V, params: &V, result: &V) {
+    pub fn finish(self, tool: &str, a: &V, params: &V, result: &V, category: Option<&'static str>) {
         let m = self.metrics;
         let error = result["isError"] == true;
         let outcome = if error { "error" } else { "success" };
@@ -457,7 +482,7 @@ impl Tool {
                     self.catalog.clone(),
                     self.client.clone(),
                     K::new("error_type", "tool_error"),
-                    K::new("error_category", "internal"),
+                    K::new("error_category", category.unwrap_or("internal")),
                 ],
             );
         }

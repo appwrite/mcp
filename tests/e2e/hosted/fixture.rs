@@ -104,6 +104,7 @@ impl Fixture {
     }
 
     pub async fn check_metrics(&self, labels: &[&str], token: &str) {
+        let mut missing = labels.to_vec();
         for _ in 0..50 {
             let packets = self.requests().await;
             let contains = |key: &str| {
@@ -113,12 +114,13 @@ impl Fixture {
                     .any(|r| r.body.windows(key.len()).any(|w| w == key.as_bytes()))
             };
             assert!(!contains(token), "bearer token in OTLP");
-            if labels.iter().all(|l| contains(l)) {
+            missing.retain(|label| !contains(label));
+            if missing.is_empty() {
                 return;
             }
             sleep(Duration::from_millis(100)).await;
         }
-        panic!("missing OTLP data for {labels:?}");
+        panic!("missing OTLP data for {missing:?}");
     }
 }
 

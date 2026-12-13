@@ -182,11 +182,17 @@ impl State {
         name: &str,
         mut resp: reqwest::Response,
         embedded: bool,
-    ) -> Response {
+    ) -> Result<V, api::OperatorError> {
         let mut data = Vec::new();
-        while let Some(chunk) = resp.chunk().await.map_err(|_| "Binary read failed")? {
+        while let Some(chunk) = resp
+            .chunk()
+            .await
+            .map_err(|_| api::OperatorError::Internal("Binary read failed".into()))?
+        {
             if self.http && data.len() + chunk.len() > 25 * 1024 * 1024 {
-                return Err(format!("{name} response exceeds the hosted 25 MB limit."));
+                return Err(api::OperatorError::TooLarge(format!(
+                    "{name} response exceeds the hosted 25 MB limit."
+                )));
             }
             data.extend_from_slice(&chunk);
         }
