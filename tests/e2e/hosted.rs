@@ -243,9 +243,25 @@ async fn check_oauth(host: &Hosted) {
         pooled.write_all(head.as_bytes()).await.unwrap();
         tokio::time::sleep(Duration::from_millis(50)).await;
         pooled.write_all(b"{}").await.unwrap();
-        let mut reply = [0; 4096];
-        let size = pooled.read(&mut reply).await.unwrap();
-        assert!(reply[..size].starts_with(b"HTTP/1.1 401"), "{size}");
+        // One read may return part of a reply: take the whole of it, so the
+        // next round starts on its own.
+        let mut reply = Vec::new();
+        let length = loop {
+            let mut chunk = [0; 4096];
+            let size = pooled.read(&mut chunk).await.unwrap();
+            assert_ne!(size, 0, "connection closed");
+            reply.extend_from_slice(&chunk[..size]);
+            let text = String::from_utf8_lossy(&reply).to_lowercase();
+            if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                let length = head.split_once("content-length: ").unwrap().1;
+                let length: usize = length.split("\r\n").next().unwrap().parse().unwrap();
+                if body.len() >= length {
+                    break body.len() - length;
+                }
+            }
+        };
+        assert_eq!(length, 0);
+        assert!(reply.starts_with(b"HTTP/1.1 401"));
     }
     // An older client names the method only in the body.
     let legacy = host
