@@ -6,6 +6,7 @@ use fixture::Fixture;
 use reqwest::{Client, RequestBuilder, Response};
 use std::net::TcpListener;
 use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
     process::Child,
     time::{Duration, sleep, timeout},
 };
@@ -233,6 +234,19 @@ async fn check_oauth(host: &Hosted) {
             .unwrap()
             .contains("WWW-Authenticate")
     );
+    // The gateway reuses a connection for the next caller, so a challenge sent
+    // before the body arrived must not cost the connection.
+    let address = host.url.trim_start_matches("http://").trim_end_matches('/');
+    let mut pooled = tokio::net::TcpStream::connect(address).await.unwrap();
+    for _ in 0..2 {
+        let head = format!("POST / HTTP/1.1\r\nHost: {address}\r\nContent-Length: 2\r\n\r\n");
+        pooled.write_all(head.as_bytes()).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        pooled.write_all(b"{}").await.unwrap();
+        let mut reply = [0; 4096];
+        let size = pooled.read(&mut reply).await.unwrap();
+        assert!(reply[..size].starts_with(b"HTTP/1.1 401"), "{size}");
+    }
     // An older client names the method only in the body.
     let legacy = host
         .http

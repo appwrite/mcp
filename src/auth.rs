@@ -2,8 +2,9 @@
 use super::*;
 use axum::{
     Json, Router,
+    body::Body,
     extract::{DefaultBodyLimit, Request, State as ExtensionState},
-    http::{StatusCode, Uri, header},
+    http::{HeaderValue, StatusCode, Uri, header},
     middleware::{Next, from_fn_with_state},
     response::{IntoResponse, Redirect},
     routing::{get, post},
@@ -248,6 +249,40 @@ async fn require(
     )
         .into_response()
 }
+// A reply sent before the request body was read, such as the 401 challenge or a
+// 404, makes hyper drop the connection without saying so. The gateway pools its
+// connections, so another caller's request then fails on the dead one. Read the
+// rest of the body first, and say so when the connection will close anyway.
+async fn settle(req: Request, next: Next) -> axum::response::Response {
+    use futures_util::{StreamExt, stream};
+    let (parts, body) = req.into_parts();
+    let rest = Arc::new(Mutex::new(body.into_data_stream()));
+    let body = Body::from_stream(stream::unfold(rest.clone(), |rest| async move {
+        let chunk = rest.lock().await.next().await;
+        chunk.map(|chunk| (chunk, rest))
+    }));
+    let mut response = next.run(Request::from_parts(parts, body)).await;
+    let drain = async {
+        let mut rest = rest.lock().await;
+        let mut size = 0;
+        while let Some(Ok(chunk)) = rest.next().await {
+            size += chunk.len();
+            if size > telemetry::REQUEST_LIMIT {
+                return false;
+            }
+        }
+        true
+    };
+    if !matches!(
+        tokio::time::timeout(Duration::from_secs(5), drain).await,
+        Ok(true)
+    ) {
+        response
+            .headers_mut()
+            .insert(header::CONNECTION, HeaderValue::from_static("close"));
+    }
+    response
+}
 // Browser MCP clients preflight every request and must be able to read the
 // 401 challenge, so answer OPTIONS before authentication.
 async fn cors(req: Request, next: Next) -> axum::response::Response {
@@ -437,7 +472,8 @@ pub async fn serve(server: Server, args: Args) -> Result<(), Box<dyn std::error:
             "/.well-known/openai-apps-challenge",
             get(|| async { "Fv03Eal-vV7p7oIpvL3y2bRKrxVBJrSmscrDOdsVRuk" }),
         )
-        .layer(axum::middleware::from_fn(cors));
+        .layer(axum::middleware::from_fn(cors))
+        .layer(axum::middleware::from_fn(settle));
     let listener = tokio::net::TcpListener::bind((args.host.as_str(), args.port)).await?;
     eprintln!("Appwrite MCP ready on {}", listener.local_addr()?);
     axum::serve(listener, app)
