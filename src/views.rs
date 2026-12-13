@@ -469,12 +469,18 @@ pub async fn call(
         if let Some(id) = arg(a, "environment_id").as_str() {
             data["environmentId"] = json!(id);
         }
+        let heading = match data["total"].as_f64() {
+            Some(total) => format!("Showing {kind} ({total} total)."),
+            None => format!("Showing {kind}."),
+        };
+        // The text is all the model reads, and all a host without MCP Apps has.
+        // Thumbnails are only ever asked for by the view, which reads the data.
         let summary = if kind == "analytics" {
             analytics::summary(&data)
-        } else if let Some(total) = data["total"].as_f64() {
-            format!("Showing {kind} ({total} total).")
+        } else if a["thumbnails"] == true {
+            heading
         } else {
-            format!("Showing {kind}.")
+            format!("{heading}\n{data}")
         };
         (data, summary)
     };

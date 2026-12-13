@@ -13,8 +13,9 @@ interactive view inside the chat. This server offers one view,
 | `appwrite_view_write` | view only (`visibility: ["app"]`) | Runs one of `tables_db_update_row`, `functions_update_deployment_status`, `sites_update_deployment_status`, `users_update_status`, `users_update_labels`, `users_update_email_verification`, only with `confirm_write=true`. A `reason` is optional here (a person confirmed the change in the view) and sent as `X-Appwrite-Reason` when given. |
 | `ui://appwrite/view` | host | One HTML document (`assets/view.html`) that renders every view. |
 
-`appwrite_show` returns a text summary in `content`, which is what the model and
-hosts without MCP Apps see, and the data in `structuredContent` for the view.
+`appwrite_show` returns the data twice: as text in `content` (a one-line heading
+and the JSON, or a written summary for analytics), which is what the model and
+hosts without MCP Apps see, and in `structuredContent` for the view.
 The view calls `appwrite_show` again to page, refresh and follow a build (every
 3 seconds until it is ready, failed or canceled), and to follow executions
 while any on the page, or the opened one, is waiting or processing. Appwrite

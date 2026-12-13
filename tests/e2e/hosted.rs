@@ -423,6 +423,15 @@ async fn check_previews(host: &Hosted) {
         );
     }
     assert_eq!(files["files"][1].get("thumbnail"), Some(&V::Null));
+    // The model's own call reads the text, which has to carry the data.
+    let args = json!({"view":"files","bucket_id":"album","project_id":"a","environment_id":"qa-a"});
+    let shown = host.call(&host.token, "appwrite_show", args).await;
+    let (heading, data) = text(&shown).split_once('\n').unwrap();
+    assert!(heading.starts_with("Showing files"), "{heading}");
+    assert_eq!(
+        serde_json::from_str::<V>(data).unwrap(),
+        shown["structuredContent"]
+    );
     for r in host.fixture.requests().await {
         match r.url.path() {
             "/v1/project/environments" => {
