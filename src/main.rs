@@ -286,7 +286,7 @@ impl ServerHandler for Server {
         }
         let mut r = self.0.resources[apps(&ctx, self.0.http)].clone();
         for (uri, name, body) in self.0.store.lock().await.iter() {
-            r.resources.push(typed(json!({"uri":uri,"name":format!("{name} result"),"description":"Stored Appwrite tool result. Read this resource to inspect the full output.","mimeType":"application/json","size":body.len()}))?);
+            r.resources.push(typed(json!({"uri":uri,"name":format!("{name} result ({})", uri.rsplit('/').next().unwrap_or_default()),"description":"Stored Appwrite tool result. Read this resource to inspect the full output.","mimeType":"application/json","size":body.len()}))?);
         }
         if modern(&ctx) {
             r.result_type = Some(ResultType::COMPLETE);
