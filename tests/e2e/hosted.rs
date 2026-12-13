@@ -319,6 +319,8 @@ async fn check_oauth(host: &Hosted) {
                 "mcp.tool.hallucination",
                 "input_validation",
                 "mcp.jsonrpc.errors",
+                "mcp.active_sessions",
+                "mcp.protocol.version.count",
                 "InvalidParams",
             ],
             &host.token,

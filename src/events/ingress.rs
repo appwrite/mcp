@@ -119,8 +119,10 @@ pub(super) async fn receive(
     *pending.entry(id.clone()).or_default() += 1;
     drop(pending);
     let response = accepted(name, &event);
+    let kind = label(name);
     tokio::spawn(async move {
-        delivery::deliver(record, event).await;
+        let (outcome, reason) = delivery::deliver(record, event).await;
+        telemetry::delivery(kind, outcome, reason, "webhook");
         let mut pending = events.pending.lock().await;
         if let Some(count) = pending.get_mut(&id) {
             *count -= 1;

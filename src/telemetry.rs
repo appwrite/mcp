@@ -154,6 +154,7 @@ fn setup(version: String) -> bool {
         ("apps.views", "{call}"),
         ("apps.writes", "{call}"),
         ("token.usage", "{token}"),
+        ("session.disconnects", "{disconnect}"),
         ("events.ingress", "{delivery}"),
         ("events.deliveries", "{event}"),
         ("events.subscriptions", "{subscription}"),
@@ -168,6 +169,7 @@ fn setup(version: String) -> bool {
     }
     let mut hist = Histograms::new();
     for (name, unit) in [
+        ("session.duration", "s"),
         ("message.latency", "s"),
         ("message.size", "By"),
         ("tool.duration", "s"),
@@ -209,6 +211,71 @@ fn setup(version: String) -> bool {
             )
         })
         .build();
+    meter
+        .u64_observable_gauge("mcp.active_sessions")
+        .with_unit("{session}")
+        .with_callback(|o| {
+            let Ok(mut activity) = ACTIVITY.lock() else {
+                return;
+            };
+            let now = Instant::now();
+            activity.users.retain(|_, expiry| *expiry > now);
+            o.observe(activity.users.len() as u64, &[]);
+        })
+        .build();
+    meter
+        .u64_observable_gauge("mcp.active_sessions.by_client")
+        .with_unit("{session}")
+        .with_callback(|o| {
+            let now = Instant::now();
+            let mut ended = Vec::new();
+            let mut counts = HashMap::<&'static str, u64>::new();
+            if let Ok(mut activity) = ACTIVITY.lock() {
+                activity.sessions.retain(|(client, _), (first, expiry)| {
+                    if *expiry > now {
+                        *counts.entry(client).or_default() += 1;
+                        return true;
+                    }
+                    // The session lasted until its idle window began.
+                    let last = expiry.checked_sub(WINDOW).unwrap_or(*first);
+                    ended.push((*client, last.saturating_duration_since(*first)));
+                    false
+                });
+            }
+            if let Some(m) = METRICS.get() {
+                for (client, duration) in ended {
+                    m.hist["session.duration"].record(duration.as_secs_f64(), &[]);
+                    m.counters["session.disconnects"]
+                        .add(1, &[K::new("client_id", client), K::new("reason", "idle")]);
+                }
+            }
+            for (client, count) in counts {
+                o.observe(count, &[K::new("client_id", client)]);
+            }
+        })
+        .build();
+    meter
+        .u64_observable_gauge("mcp.protocol.version.count")
+        .with_unit("{session}")
+        .with_callback(|o| {
+            let mut counts = HashMap::<(&'static str, &'static str), u64>::new();
+            if let Ok(mut activity) = ACTIVITY.lock() {
+                let now = Instant::now();
+                activity.versions.retain(|(version, client, _), expiry| {
+                    if *expiry > now {
+                        *counts.entry((version, client)).or_default() += 1;
+                    }
+                    *expiry > now
+                });
+            }
+            for ((version, client), count) in counts {
+                o.observe(
+                    count,
+                    &[K::new("version", version), K::new("client_id", client)],
+                );
+            }
+        })
+        .build();
     if let (Ok(pid), Ok(mut sys)) = (sysinfo::get_current_pid(), System::new()) {
         let cpu = meter.f64_gauge("mcp.cpu.usage.percent").build();
         let mem = meter.f64_gauge("mcp.memory.usage.mb").build();
@@ -232,6 +299,76 @@ fn setup(version: String) -> bool {
             total,
         })
         .is_ok()
+}
+// The hosted transport keeps no sessions, so a session is one caller's
+// activity through one client until five minutes pass without a request.
+// Subjects stay in memory and never become labels.
+const WINDOW: std::time::Duration = std::time::Duration::from_secs(300);
+#[derive(Default)]
+struct Activity {
+    users: HashMap<String, Instant>,
+    sessions: HashMap<(&'static str, String), (Instant, Instant)>,
+    versions: HashMap<(&'static str, &'static str, String), Instant>,
+}
+static ACTIVITY: LazyLock<std::sync::Mutex<Activity>> = LazyLock::new(Default::default);
+fn active(client: &'static str, subject: &str, version: Option<&'static str>) -> bool {
+    let Ok(mut activity) = ACTIVITY.lock() else {
+        return false;
+    };
+    let now = Instant::now();
+    let expiry = now + WINDOW;
+    activity.users.insert(subject.into(), expiry);
+    if let Some(version) = version {
+        activity
+            .versions
+            .insert((version, client, subject.into()), expiry);
+    }
+    match activity.sessions.get_mut(&(client, subject.to_owned())) {
+        Some(session) => {
+            session.1 = expiry;
+            false
+        }
+        None => {
+            activity
+                .sessions
+                .insert((client, subject.into()), (now, expiry));
+            true
+        }
+    }
+}
+pub fn subscription(
+    operation: &'static str,
+    outcome: &'static str,
+    event: Option<&'static str>,
+    reason: Option<i32>,
+) {
+    if let Some(m) = METRICS.get() {
+        let mut labels = vec![K::new("operation", operation), K::new("outcome", outcome)];
+        if let Some(event) = event {
+            labels.push(K::new("event", event));
+        }
+        if let Some(code) = reason {
+            labels.push(K::new("reason", code.to_string()));
+        }
+        m.counters["events.subscriptions"].add(1, &labels);
+    }
+}
+pub fn delivery(
+    event: Option<&'static str>,
+    outcome: &'static str,
+    reason: Option<&'static str>,
+    mode: &'static str,
+) {
+    if let Some(m) = METRICS.get() {
+        let mut labels = vec![K::new("outcome", outcome), K::new("mode", mode)];
+        if let Some(event) = event {
+            labels.push(K::new("event", event));
+        }
+        if let Some(reason) = reason {
+            labels.push(K::new("reason", reason));
+        }
+        m.counters["events.deliveries"].add(1, &labels);
+    }
 }
 pub fn ingress(outcome: &'static str, reason: Option<&'static str>, event: Option<&str>) {
     if let Some(m) = METRICS.get() {
@@ -300,6 +437,21 @@ pub async fn message(mut req: Request, next: Next) -> HttpResponse {
         .get("mcp-method")
         .and_then(|s| s.to_str().ok())
         .map_or("unknown", known);
+    let version = req
+        .headers()
+        .get("mcp-protocol-version")
+        .and_then(|s| s.to_str().ok())
+        .and_then(|sent| {
+            ProtocolVersion::KNOWN_VERSIONS
+                .iter()
+                .map(ProtocolVersion::as_str)
+                .find(|known| *known == sent)
+        });
+    let started = req
+        .extensions()
+        .get::<auth::Verified>()
+        .map(|user| string(&user.1["sub"]))
+        .is_some_and(|subject| !subject.is_empty() && active(label, subject, version));
     // Clients older than 2026-07-28 send no Mcp-Method header.
     if method == "unknown" && req.method() == Method::POST {
         let (parts, body) = req.into_parts();
@@ -356,7 +508,8 @@ pub async fn message(mut req: Request, next: Next) -> HttpResponse {
             &[K::new("error_code", code), K::new("error_message", name)],
         );
     }
-    if method == "initialize" {
+    // Newer clients never initialize, so a new session counts as the handshake.
+    if started || method == "initialize" {
         m.counters["handshake"].add(1, &[K::new("status", outcome), K::new("client_id", label)]);
     }
     let attr = K::new("msg_type", method);

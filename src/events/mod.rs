@@ -30,6 +30,13 @@ struct Events {
     streams: Mutex<std::collections::HashMap<String, usize>>,
     bus: Option<redis::Client>,
 }
+// A catalog event name for a metric label, never the name a caller sent.
+fn label(name: &str) -> Option<&'static str> {
+    CATALOG
+        .as_object()?
+        .get_key_value(name)
+        .map(|(key, _)| key.as_str())
+}
 fn expand(t: &str, a: &V) -> Option<String> {
     let mut out = t.to_owned();
     for (k, v) in a.as_object()? {
@@ -130,7 +137,18 @@ async fn rpc(Shared(events): Shared<Arc<Events>>, request: Request, next: Next) 
         let mut reply = json!({"jsonrpc":"2.0","id":msg["id"]});
         match result {
             Ok(value) => reply["result"] = value,
-            Err((code, message)) => reply["error"] = json!({"code":code,"message":message}),
+            Err((code, message)) => {
+                let operation = match method {
+                    "events/subscribe" => Some("subscribe"),
+                    "events/unsubscribe" => Some("unsubscribe"),
+                    _ => None,
+                };
+                if let Some(operation) = operation {
+                    let event = label(string(&params["name"]));
+                    telemetry::subscription(operation, "error", event, Some(code));
+                }
+                reply["error"] = json!({"code":code,"message":message})
+            }
         };
         return Json(reply).into_response();
     }

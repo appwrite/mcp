@@ -207,7 +207,11 @@ impl Subscription {
             .send()
             .await
             .map_err(|_| forbidden())?;
+        let event = label(string(&self.params["name"]));
         if response.status() == 404 {
+            if !self.push {
+                telemetry::subscription("unsubscribe", "absent", event, None);
+            }
             return Ok(());
         }
         if !response.status().is_success()
@@ -218,6 +222,9 @@ impl Subscription {
         api::send(self.request(Method::DELETE, &path))
             .await
             .map_err(internal)?;
+        if !self.push {
+            telemetry::subscription("unsubscribe", "removed", event, None);
+        }
         Ok(())
     }
     async fn prepare(&self) -> Result<bool> {
@@ -272,7 +279,7 @@ impl Subscription {
                     && exp.timestamp() + if m.get(1).is_some() { 60 } else { 600 }
                         < Utc::now().timestamp()
                 {
-                    expired.push(id.to_owned());
+                    expired.push((id.to_owned(), label(m[2].trim())));
                 }
             }
             if hooks.len() < 100 {
@@ -280,8 +287,13 @@ impl Subscription {
             }
             offset += hooks.len();
         }
-        for id in expired {
-            let _ = api::send(self.request(Method::DELETE, &format!("/webhooks/{id}"))).await;
+        for (id, event) in expired {
+            if api::send(self.request(Method::DELETE, &format!("/webhooks/{id}")))
+                .await
+                .is_ok()
+            {
+                telemetry::subscription("cleanup", "removed", event, None);
+            }
         }
         Ok(exists)
     }
@@ -335,6 +347,10 @@ impl Subscription {
             self.request(Method::POST, "/webhooks")
         };
         checked(req.json(&body), WEBHOOK_MISSING).await?;
+        if !self.push {
+            let outcome = if exists { "refreshed" } else { "created" };
+            telemetry::subscription("subscribe", outcome, super::label(name), None);
+        }
         Ok(json!({"id":id,"refreshBefore":refresh,"cursor":null,"truncated":false}))
     }
 }
@@ -379,6 +395,7 @@ pub(super) async fn change(
 pub(super) async fn stream(events: Arc<Events>, user: &auth::Verified, p: &V, id: &V) -> Http {
     let response = open(events, user, p, id).await;
     response.unwrap_or_else(|(code, message)| {
+        telemetry::subscription("stream", "error", label(string(&p["name"])), Some(code));
         Json(json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}}))
             .into_response()
     })
@@ -393,6 +410,7 @@ async fn open(events: Arc<Events>, user: &auth::Verified, p: &V, id: &V) -> Resu
         return Err(bad("cursor must be a string or null"));
     }
     let sub = Subscription::new(events.clone(), user, p, true).await?;
+    let event = label(string(&p["name"]));
     let mut slots = events.streams.lock().await;
     if slots.values().sum::<usize>() >= 1000
         || slots.get(&sub.owner).copied().unwrap_or_default() >= 25
@@ -451,9 +469,11 @@ async fn open(events: Arc<Events>, user: &auth::Verified, p: &V, id: &V) -> Resu
                                 if let Ok(v) =
                                     serde_json::from_slice::<V>(message.get_payload_bytes())
                                     && v.is_object()
-                                    && !notify("event", v)
                                 {
-                                    return;
+                                    if !notify("event", v) {
+                                        return;
+                                    }
+                                    telemetry::delivery(event, "delivered", None, "push");
                                 }
                             }
                         }
@@ -485,14 +505,15 @@ async fn open(events: Arc<Events>, user: &auth::Verified, p: &V, id: &V) -> Resu
                     .saturating_sub(Utc::now().timestamp() + 60)
                     .max(0)
                     .cast_unsigned();
-                tokio::select! {
+                let outcome = tokio::select! {
                     biased;
-                    _=tx.closed()=>{},
-                    _=listen=>{},
-                    _=sleep(Duration::from_secs(remaining))=>{},
-                    _=maintain(issued,|| async {sub.save(LEASE_MS,true).await.map(|_|())},notify)=>{},
-                    _=heartbeat=>{},
-                }
+                    _=tx.closed()=>"closed",
+                    _=listen=>"closed",
+                    _=sleep(Duration::from_secs(remaining))=>"expired",
+                    _=maintain(issued,|| async {sub.save(LEASE_MS,true).await.map(|_|())},notify)=>"terminated",
+                    _=heartbeat=>"closed",
+                };
+                telemetry::subscription("stream", outcome, event, None);
             }
         }
         // Drain queued notifications before the final response. A disconnected
@@ -508,6 +529,7 @@ async fn open(events: Arc<Events>, user: &auth::Verified, p: &V, id: &V) -> Resu
         }
     });
     opened.await.map_err(|_| internal(String::new()))??;
+    telemetry::subscription("stream", "opened", event, None);
     Ok(Sse::new(async_stream::stream! {
         while let Some(value)=rx.recv().await{
             yield Ok::<_,std::convert::Infallible>(Event::default().data(value.to_string()))

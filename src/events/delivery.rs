@@ -63,20 +63,25 @@ pub async fn verify(record: &V) -> Result<(), String> {
     }
     Ok(())
 }
-pub async fn deliver(record: V, event: V) {
+// How the delivery ended and, when the callback refused it, why.
+pub async fn deliver(record: V, event: V) -> (&'static str, Option<&'static str>) {
     let body = event.to_string();
     if body.len() > 256 * 1024 {
-        return;
+        return ("too_large", None);
     }
     for wait in [0., 30., 120., 480.] {
         let fraction = f64::from(envelope::random::<1>().unwrap_or([128])[0]) / 255.;
         tokio::time::sleep(Duration::from_secs_f64(wait * (0.8 + fraction * 0.4))).await;
         let Ok((status, _)) = attempt(&record, string(&event["eventId"]), body.as_bytes()).await
         else {
-            return;
+            return ("rejected", Some("destination"));
         };
-        if (200..300).contains(&status) || matches!(status, 410 | 413) {
-            return;
+        match status {
+            200..300 => return ("delivered", None),
+            410 => return ("rejected", Some("gone")),
+            413 => return ("rejected", Some("payload_too_large")),
+            _ => {}
         }
     }
+    ("abandoned", None)
 }

@@ -204,7 +204,16 @@ async fn signed_push_cancellation_expiry_and_redis_outage() {
     }
     host.fixture
         .check_metrics(
-            &["mcp.events.ingress", "no_listener", "bus_error"],
+            &[
+                "mcp.events.ingress",
+                "no_listener",
+                "bus_error",
+                "mcp.events.subscriptions",
+                "opened",
+                "expired",
+                "mcp.events.deliveries",
+                "delivered",
+            ],
             &host.token,
         )
         .await;
