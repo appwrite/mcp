@@ -46,13 +46,17 @@ impl Provider {
         Some(doc)
     }
     /// Appwrite Cloud answers discovery with the issuer of the region that
-    /// served it, so only the host may differ from the configured endpoint.
+    /// served it, so the host may be a subdomain of the configured endpoint's.
     fn regional(&self, issuer: &str) -> bool {
         let parse = |url: &str| reqwest::Url::parse(url).ok();
         parse(issuer)
             .zip(parse(&self.issuer))
             .is_some_and(|(a, b)| {
-                a.scheme() == b.scheme() && a.path().trim_end_matches('/') == b.path()
+                let (host, base) = (a.host_str().unwrap_or(""), b.host_str().unwrap_or(""));
+                a.scheme() == b.scheme()
+                    && a.port() == b.port()
+                    && a.path().trim_end_matches('/') == b.path()
+                    && (host == base || host.ends_with(&format!(".{base}")))
             })
     }
     async fn fetch<T: DeserializeOwned>(&self, url: &str) -> Option<T> {
