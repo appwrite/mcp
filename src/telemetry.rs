@@ -396,26 +396,14 @@ impl Tool {
                 "invalid".into()
             }
         };
-        let attempted = if self.name.value.as_str() == "unknown" {
-            tool
-        } else if self.catalog.value.as_str() == "unknown" && tool.ends_with("_tool") {
-            string(arg(a, "tool_name"))
-        } else {
-            ""
-        };
-        if !attempted.is_empty() {
-            let name = attempted
-                .chars()
-                .take(64)
-                .map(|c| {
-                    if c.is_ascii_alphanumeric() || c == '_' {
-                        c
-                    } else {
-                        '_'
-                    }
-                })
-                .collect::<String>();
-            count("tool.hallucination", vec![K::new("attempted_tool", name)]);
+        // The attempted name is caller input, so only where it missed is a label.
+        if self.name.value.as_str() == "unknown" {
+            count("tool.hallucination", vec![K::new("surface", "public")]);
+        } else if self.catalog.value.as_str() == "unknown"
+            && tool.ends_with("_tool")
+            && !string(arg(a, "tool_name")).is_empty()
+        {
+            count("tool.hallucination", vec![K::new("surface", "catalog")]);
         }
         let action = string(&params["inputResponses"]["confirm"]["action"]);
         if result.get("inputRequests").is_some() {

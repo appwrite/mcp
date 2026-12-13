@@ -300,11 +300,16 @@ async fn check_oauth(host: &Hosted) {
                 "tool_name",
                 "initialize",
                 "mcp.tool.hallucination",
-                "storage_teleport",
             ],
             &host.token,
         )
         .await;
+    // A name the caller invented must never become a label.
+    for r in host.fixture.requests().await {
+        if r.url.path() == "/v1/metrics" {
+            assert!(!r.body.windows(16).any(|w| w == b"storage_teleport"));
+        }
+    }
 }
 
 async fn context_and_views(host: &Hosted) {
