@@ -57,6 +57,8 @@ jobs:
           # Only the [package] version: dependency tables also start lines with "version =".
           sed -i.bak "/^\[package\]/,/^\[/ s/^version = .*/version = \"${PACKAGE_VERSION}\"/" Cargo.toml
           cargo metadata --format-version 1 > /dev/null
+          # The binary reads its version from this variable when it is compiled.
+          echo "PACKAGE_VERSION=${PACKAGE_VERSION}" >> "$GITHUB_ENV"
 
       - name: Build wheel
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
@@ -65,6 +67,8 @@ jobs:
           rust-toolchain: 1.100.0
           target: ${{ matrix.target }}
           manylinux: ${{ matrix.manylinux }}
+          # The Linux build runs in a container, which only receives variables named here.
+          docker-options: -e PACKAGE_VERSION
           args: --release --locked --out dist
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
