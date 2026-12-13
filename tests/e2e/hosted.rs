@@ -6,6 +6,7 @@ use fixture::Fixture;
 use reqwest::{Client, RequestBuilder, Response};
 use std::net::TcpListener;
 use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
     process::Child,
     time::{Duration, sleep, timeout},
 };
@@ -233,6 +234,35 @@ async fn check_oauth(host: &Hosted) {
             .unwrap()
             .contains("WWW-Authenticate")
     );
+    // The gateway reuses a connection for the next caller, so a challenge sent
+    // before the body arrived must not cost the connection.
+    let address = host.url.trim_start_matches("http://").trim_end_matches('/');
+    let mut pooled = tokio::net::TcpStream::connect(address).await.unwrap();
+    for _ in 0..2 {
+        let head = format!("POST / HTTP/1.1\r\nHost: {address}\r\nContent-Length: 2\r\n\r\n");
+        pooled.write_all(head.as_bytes()).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        pooled.write_all(b"{}").await.unwrap();
+        // One read may return part of a reply: take the whole of it, so the
+        // next round starts on its own.
+        let mut reply = Vec::new();
+        let length = loop {
+            let mut chunk = [0; 4096];
+            let size = pooled.read(&mut chunk).await.unwrap();
+            assert_ne!(size, 0, "connection closed");
+            reply.extend_from_slice(&chunk[..size]);
+            let text = String::from_utf8_lossy(&reply).to_lowercase();
+            if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                let length = head.split_once("content-length: ").unwrap().1;
+                let length: usize = length.split("\r\n").next().unwrap().parse().unwrap();
+                if body.len() >= length {
+                    break body.len() - length;
+                }
+            }
+        };
+        assert_eq!(length, 0);
+        assert!(reply.starts_with(b"HTTP/1.1 401"));
+    }
     // An older client names the method only in the body.
     let legacy = host
         .http

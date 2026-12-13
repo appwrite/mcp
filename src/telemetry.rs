@@ -297,6 +297,8 @@ fn setup(version: String) -> bool {
 // The hosted transport keeps no sessions, so a session is one caller's
 // activity through one client until five minutes pass without a request.
 // Subjects stay in memory and never become labels.
+/// The largest request the server reads.
+pub const REQUEST_LIMIT: usize = 16 * 1024 * 1024;
 const WINDOW: std::time::Duration = std::time::Duration::from_secs(300);
 #[derive(Default)]
 struct Activity {
@@ -465,7 +467,7 @@ pub async fn message(mut req: Request, next: Next) -> HttpResponse {
     // Clients older than 2026-07-28 send no Mcp-Method header.
     if method == "unknown" && req.method() == Method::POST {
         let (parts, body) = req.into_parts();
-        let Ok(bytes) = to_bytes(body, 16 * 1024 * 1024).await else {
+        let Ok(bytes) = to_bytes(body, REQUEST_LIMIT).await else {
             return StatusCode::PAYLOAD_TOO_LARGE.into_response();
         };
         if let Ok(envelope) = serde_json::from_slice::<Envelope>(&bytes) {
