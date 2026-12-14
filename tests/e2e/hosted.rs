@@ -342,6 +342,20 @@ async fn check_oauth(host: &Hosted) {
     assert_eq!(docs["tools"].as_array().unwrap().len(), 1);
     assert_eq!(docs["tools"][0]["name"], "appwrite_search_docs");
 
+    let account = host
+        .call(
+            &host.token,
+            "appwrite_call_tool",
+            json!({"tool_name":"account_get"}),
+        )
+        .await;
+    let account = text(&account);
+    assert!(
+        account.contains("card") && account.contains("[redacted]"),
+        "{account}"
+    );
+    assert!(!account.contains("fixture-only"), "{account}");
+
     let other = host.fixture.token("b", &host.url, 120);
     futures_util::future::join_all((0..16).map(|i| {
         let (id, token) = if i % 2 == 0 {
