@@ -1246,6 +1246,7 @@ pub fn decode_model(tool: &str, data: &V) -> Response {
 }
 pub fn response_model(tool: &str) -> Option<&'static str> {
     match tool {
+        "avatars_update_photo" => Some("Account"),
         "apps_create" | "apps_get" | "apps_update" | "apps_update_labels" | "apps_update_team" => {
             Some("App")
         }
@@ -1626,6 +1627,7 @@ pub fn secret_fields(model: &str) -> &'static [&'static str] {
 }
 pub fn child_model(model: &str, key: &str) -> Option<&'static str> {
     match (model, key) {
+        ("Account", "paymentMethods") => Some("PaymentMethod"),
         ("App", "secrets") => Some("AppSecret"),
         ("AppKeyList", "keys") => Some("AppKey"),
         ("AppSecretList", "secrets") => Some("AppSecret"),

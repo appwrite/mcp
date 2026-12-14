@@ -47,7 +47,8 @@ impl Fixture {
             }
             p if p.starts_with("/v1/console/scopes/") => ok(json!({"scopes":[]})),
             p if p.starts_with("/v1/projects/") => ok(json!({"region":"default"})),
-            "/v1/account" => ok(json!({"$id":"caller"})),
+            "/v1/account" => ok(json!({"$id":"caller",
+                "paymentMethods":[{"$id":"card","clientSecret":"fixture-only"}]})),
             "/v1/organizations" => ok(json!({"teams":[{"$id":"org"}]})),
             "/v1/organization/projects" => ok(json!({"projects":[{"$id":"a","name":"Parent"}]})),
             "/v1/project"
