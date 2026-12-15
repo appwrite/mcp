@@ -354,7 +354,7 @@ pub fn approval(ctx: &Ctx, params: &V, message: String) -> Result<Option<V>, Str
         _=>Err("The user did not approve this change, so it was not made. Do not retry it unless they ask again.".into())
     }
 }
-fn approval_message(r: &Route, a: &V, raw: &V, why: &str) -> String {
+fn approval_message(r: &Route, a: &V, raw: &V, why: Option<&str>) -> String {
     let mut msg = format!("Allow {}?", r.name);
     for (label, val) in [
         ("Organization", string(arg(a, "organization_id"))),
@@ -382,31 +382,58 @@ fn approval_message(r: &Route, a: &V, raw: &V, why: &str) -> String {
             full.chars().take(500).collect::<String>()
         ));
     }
-    msg.push_str(&format!("\nReason: {why}"));
+    if let Some(why) = why {
+        msg.push_str(&format!("\nReason: {why}"));
+    }
     msg
 }
 
-fn reason<'a>(a: &'a V, r: &Route) -> Result<&'a str, String> {
-    let reason = string(&a["reason"]).trim();
-    if reason.is_empty() {
-        return Err(format!(
-            "Tool {} is {}. Re-run appwrite_call_write_tool with reason set to why you are making this change, in one line (max 256 characters). Appwrite records it on the project's audit log.",
-            r.name, r.classification
-        ));
+#[derive(Clone, Copy)]
+pub enum Call {
+    OperatorRead,
+    OperatorWrite,
+    ViewRead,
+    ViewWrite,
+}
+
+impl Call {
+    fn is_view(self) -> bool {
+        matches!(self, Self::ViewRead | Self::ViewWrite)
     }
-    let len = reason.chars().count();
-    if len > 256 {
-        return Err(format!(
-            "reason must be at most 256 characters; it has {len}. Shorten it. Re-run appwrite_call_write_tool with it fixed."
-        ));
+
+    fn reason<'a>(self, a: &'a V, r: &Route) -> Result<Option<&'a str>, String> {
+        let tool = match self {
+            Self::OperatorRead | Self::ViewRead => return Ok(None),
+            Self::ViewWrite if a.get("reason").is_none() => return Ok(None),
+            Self::ViewWrite => "appwrite_view_write",
+            Self::OperatorWrite => "appwrite_call_write_tool",
+        };
+        let reason = string(&a["reason"]).trim();
+        if reason.is_empty() {
+            if self.is_view() {
+                return Err("Supply a non-empty reason or omit it for appwrite_view_write.".into());
+            }
+            return Err(format!(
+                "Tool {} is {}. Re-run {tool} with reason set to why you are making this change, in one line (max 256 characters). Appwrite records it on the project's audit log.",
+                r.name, r.classification
+            ));
+        }
+        let len = reason.chars().count();
+        if len > 256 {
+            return Err(format!(
+                "reason must be at most 256 characters; it has {len}. Shorten it. Re-run {tool} with it fixed."
+            ));
+        }
+        if reason
+            .chars()
+            .any(|c| c.is_control() || matches!(c as u32,0x2028..=0x202e|0x2066..=0x2069))
+        {
+            return Err(format!(
+                "reason must be one line of text without control characters (line breaks, tabs, terminal escapes or bidirectional controls). Re-run {tool} with it fixed."
+            ));
+        }
+        Ok(Some(reason))
     }
-    if reason
-        .chars()
-        .any(|c| c.is_control() || matches!(c as u32,0x2028..=0x202e|0x2066..=0x2069))
-    {
-        return Err("reason must be one line of text without control characters (line breaks, tabs, terminal escapes or bidirectional controls). Re-run appwrite_call_write_tool with it fixed.".into());
-    }
-    Ok(reason)
 }
 fn arguments(a: &V) -> Response {
     let mut raw = match a.get("arguments").or_else(|| a.get("args")) {
@@ -692,7 +719,7 @@ impl State {
     pub async fn execute(
         &self,
         account: Option<&Account>,
-        public: &str,
+        call: Call,
         a: &V,
         params: &V,
         ctx: &Ctx,
@@ -702,7 +729,7 @@ impl State {
             return Err("tool_name is required.".into());
         }
         let r = self.index.route(name)?;
-        let write = matches!(public, "appwrite_call_write_tool" | "appwrite_view_write");
+        let write = matches!(call, Call::OperatorWrite | Call::ViewWrite);
         if write != r.mutating {
             let through = if r.mutating {
                 "appwrite_call_write_tool with confirm_write=true"
@@ -720,11 +747,7 @@ impl State {
                 r.classification
             )));
         }
-        let why = if write {
-            reason(a, r).map_err(OperatorError::Confirmation)?
-        } else {
-            ""
-        };
+        let why = call.reason(a, r).map_err(OperatorError::Confirmation)?;
         let project = string(arg(a, "project_id"));
         let org = string(arg(a, "organization_id"));
         let environment = string(arg(a, "environment_id"));
@@ -755,12 +778,12 @@ impl State {
                 Err(failure) => return Err(self.operator_error(account, failure).await),
             };
             let result = self
-                .binary(name, response, public == "appwrite_show")
+                .binary(name, response, matches!(call, Call::ViewRead))
                 .await?;
             return Ok(Execution::Protocol(result));
         }
         let payload = self.send_sdk(&acc, r, request, why).await?;
-        Ok(self.present(r, public, a, &values, payload).await)
+        Ok(self.present(r, call, a, &values, payload).await)
     }
 
     async fn send_sdk(
@@ -768,7 +791,7 @@ impl State {
         acc: &Account,
         r: &Route,
         request: BoundRequest,
-        why: &str,
+        why: Option<&str>,
     ) -> Result<V, OperatorError> {
         let BoundRequest {
             method,
@@ -777,7 +800,7 @@ impl State {
         } = request;
         let sdk = self.sdk_for(&acc.endpoint).await;
         let mut headers = acc.headers();
-        if r.mutating {
+        if let Some(why) = why {
             headers.insert("x-appwrite-reason".into(), encode(why));
         }
         if r.multipart {
@@ -822,12 +845,12 @@ impl State {
         }
     }
 
-    async fn present(&self, r: &Route, public: &str, a: &V, values: &V, payload: V) -> Execution {
+    async fn present(&self, r: &Route, call: Call, a: &V, values: &V, payload: V) -> Execution {
         let name = r.name.as_str();
         let write = r.mutating;
         // A successful HTTP exchange must stay successful even on SDK drift.
         // Borrow for conversion so the original response is available on error.
-        let view = matches!(public, "appwrite_show" | "appwrite_view_write");
+        let view = call.is_view();
         let hide = view || arg(a, "reveal_secrets") != true;
         let mut names = std::collections::BTreeSet::new();
         let (mut payload, fallback) = if selects_columns(values) {

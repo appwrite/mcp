@@ -187,8 +187,12 @@ impl Server {
                 .await
                 .map(|v| ok(pretty(&v)))
                 .map_err(OperatorError::reported),
-            "appwrite_call_tool" | "appwrite_call_write_tool" => state
-                .execute(account.as_ref(), name, a, params, ctx)
+            "appwrite_call_tool" => state
+                .execute(account.as_ref(), api::Call::OperatorRead, a, params, ctx)
+                .await
+                .map(api::Execution::value),
+            "appwrite_call_write_tool" => state
+                .execute(account.as_ref(), api::Call::OperatorWrite, a, params, ctx)
                 .await
                 .map(api::Execution::value),
             "appwrite_send_feedback" if state.http => state
