@@ -25,6 +25,36 @@ const dep = meta.resolve.nodes
 const sdk = meta.packages.find((p) => p.id === dep.pkg);
 const src = join(dirname(sdk.manifest_path), "src");
 const contract = JSON.parse(read("generated/catalog.json"));
+
+// Claude Code truncates server instructions at 4,096 characters, including
+// the notice that src/main.rs prepends for deprecated launch flags.
+const blocks = JSON.parse(
+  read("src/mcp_server_appwrite/assets/instructions.json"),
+);
+const notice = contract.notice.replace(
+  "FLAGS",
+  contract.legacy.map((flag) => `--${flag}`).join(" "),
+);
+function renderInstructions(profile, connection, ...details) {
+  for (const docs of ["", "docs"]) {
+    const name = `${connection === "zero" ? "zero" : ""}${docs}surface`;
+    const text = ["purpose", docs, connection, "calls", ...details]
+      .filter(Boolean)
+      .map((key) => blocks[key].join("\n"))
+      .join("\n\n");
+    const label = `${connection} ${name} instructions`;
+    assert(text.length <= 2048, `${label} exceed 2,048 characters`);
+    assert(
+      `${notice}\n\n${text}`.length <= 4096,
+      `${label} exceed 4,096 characters with legacy flags`,
+    );
+    profile[name].instructions = text;
+  }
+}
+renderInstructions(contract.http, "hosted", "scope", "files");
+renderInstructions(contract.stdio, "key", "local");
+renderInstructions(contract.stdio, "zero", "lifecycle", "local");
+
 // The Rust crate does not expose OpenAPI format markers. Only store the
 // password aliases needed for redaction, never the spec or its examples.
 const fieldsPath = "scripts/secret-fields.json";

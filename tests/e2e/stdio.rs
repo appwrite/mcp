@@ -14,6 +14,7 @@ struct Session {
     child: Child,
     lines: Lines<BufReader<ChildStdout>>,
     id: u32,
+    instructions: String,
 }
 
 impl Session {
@@ -32,8 +33,9 @@ impl Session {
             child,
             lines,
             id: 0,
+            instructions: String::new(),
         };
-        session
+        let initialized = session
             .request(
                 "initialize",
                 json!({
@@ -42,6 +44,7 @@ impl Session {
                 }),
             )
             .await;
+        session.instructions = initialized["instructions"].as_str().unwrap().to_owned();
         session
             .send(json!({"jsonrpc":"2.0","method":"notifications/initialized","params":{}}))
             .await;
@@ -152,6 +155,10 @@ async fn large_result_and_accepted_writes() {
         .mount(&api)
         .await;
     let mut session = with_key(&api).await;
+    let tools = session.request("tools/list", json!({})).await;
+    check_instructions(&session.instructions, &tools, false);
+    assert!(session.instructions.contains("APPWRITE_PROJECT_ID"));
+    assert!(session.instructions.contains("APPWRITE_ENVIRONMENT_ID"));
     let read = session
         .call("call_tool", json!({"tool_name":"storage_list_buckets"}))
         .await;
@@ -269,7 +276,31 @@ async fn zero_expiry_claim_and_confirmed_removal() {
     use std::sync::{Arc, Mutex};
     let api = MockServer::start().await;
     let endpoint = format!("{}/v1", api.uri());
-    let cmd = server(&endpoint);
+    let mut empty = Session::start(server(&endpoint)).await;
+    let tools = empty.request("tools/list", json!({})).await;
+    check_instructions(&empty.instructions, &tools, false);
+    let (setup, _) = empty
+        .instructions
+        .split_once("appwrite_get_context")
+        .unwrap();
+    assert!(setup.contains("appwrite_create_zero_project"));
+    for required in [
+        "claimLink",
+        "previewLink",
+        "appwrite_extend_zero_project",
+        "appwrite_delete_zero_project",
+        "confirm=true",
+    ] {
+        assert!(empty.instructions.contains(required), "missing {required}");
+    }
+    empty.finish().await;
+
+    // The longest combination includes docs search and all deprecated flags.
+    let flags = "--tablesdb --users --teams --storage --functions --messaging --locale --avatars --sites --databases --all";
+    let mut cmd = server(&endpoint);
+    cmd.args(flags.split_whitespace())
+        .env("OPENAI_API_KEY", "fixture")
+        .env("OPENAI_BASE_URL", &endpoint);
     let error = Arc::new(Mutex::new("project_key_expired"));
     let current = error.clone();
     let create = |remaining: u8| {
@@ -342,6 +373,11 @@ async fn zero_expiry_claim_and_confirmed_removal() {
         .await;
     let caps = json!({"extensions":{"io.modelcontextprotocol/ui":{}}});
     let mut session = Session::start_with_capabilities(cmd, caps).await;
+    let tools = session.request("tools/list", json!({})).await;
+    assert!(session.instructions.chars().count() <= 4096);
+    let (notice, instructions) = session.instructions.split_once("\n\n").unwrap();
+    assert!(notice.contains(flags));
+    check_instructions(instructions, &tools, true);
     assert_ne!(
         session.call("create_zero_project", json!({})).await["isError"],
         true
@@ -426,8 +462,12 @@ async fn argument_aliases_integer_precision_and_archive_types() {
     let mut cmd = server(&format!("{}/v1", api.uri()));
     cmd.env("APPWRITE_PROJECT_ID", "fixture-project")
         .env("APPWRITE_API_KEY", "fixture")
+        .env("OPENAI_API_KEY", "fixture")
+        .env("OPENAI_BASE_URL", api.uri())
         .env("APPWRITE_ENVIRONMENT_ID", "qa");
     let mut session = Session::start(cmd).await;
+    let tools = session.request("tools/list", json!({})).await;
+    check_instructions(&session.instructions, &tools, true);
     for args in [
         json!({"bucketID":"album"}),
         json!({"bucketId":"album","bucket_id":"album"}),
