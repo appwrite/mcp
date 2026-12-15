@@ -3,7 +3,22 @@
 Run `node scripts/catalog.mjs --check` from the checkout with Node 22, Cargo
 and rustfmt on PATH. The check resolves the exact Console SDK from Cargo.lock,
 recomputes the HTTP and stdio bindings and response codecs, and compares them
-byte for byte with the committed files. No Appwrite credentials are needed.
+byte for byte with the committed files. It also checks the server instructions.
+No Appwrite credentials are needed.
+
+## Editing server instructions
+
+Edit [instructions.json](../src/mcp_server_appwrite/assets/instructions.json),
+run `node scripts/catalog.mjs`, then review the six `instructions` values in
+`generated/catalog.json`. The generator combines shared guidance with the
+first step and details for hosted HTTP, a project key or Zero. Each has a
+variant with and without docs search. The public `/docs/mcp` endpoint uses
+the separate `docs_instructions` field.
+
+Keep the read and write tools, `confirm_write=true` and `reason` in the
+first 1,024 characters. Each variant has a 2,048-character budget and must
+fit [Claude Code's 4,096-character default](https://code.claude.com/docs/en/mcp#change-the-description-length-limits)
+even with the longest legacy flag notice.
 
 ## Updating the SDK
 

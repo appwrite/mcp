@@ -31,6 +31,10 @@ struct Hosted {
 
 impl Hosted {
     async fn start(redis: Option<&str>) -> Self {
+        Self::start_with_docs(redis, true).await
+    }
+
+    async fn start_with_docs(redis: Option<&str>, docs: bool) -> Self {
         let fixture = Fixture::new().await;
         let port = port();
         let base = format!("http://127.0.0.1:{port}");
@@ -41,7 +45,6 @@ impl Hosted {
             .env("HOST", "127.0.0.1")
             .env("PORT", port.to_string())
             .env("MCP_PUBLIC_URL", &base)
-            .env("OPENAI_API_KEY", "fixture")
             .env("OPENAI_BASE_URL", &fixture.endpoint)
             .env("DOCS_SEARCH_MIN_SCORE", "-1")
             .env(
@@ -57,6 +60,9 @@ impl Hosted {
             .unwrap();
         cmd.env("SENTRY_DSN", format!("http://fixture@{receiver}/1"))
             .env("SENTRY_ENVIRONMENT", "test");
+        if docs {
+            cmd.env("OPENAI_API_KEY", "fixture");
+        }
         if let Some(redis) = redis {
             events::configure(&mut cmd, redis);
         }
@@ -144,6 +150,21 @@ impl Hosted {
             .send()
             .await
             .unwrap()
+    }
+
+    async fn check_discovery(&self, docs: bool) -> V {
+        let discovery = result(
+            self.rpc("", &self.token, "server/discover", json!({}))
+                .await,
+        )
+        .await;
+        let tools = result(self.rpc("mcp", &self.token, "tools/list", json!({})).await).await;
+        let instructions = discovery["instructions"].as_str().unwrap();
+        check_instructions(instructions, &tools, docs);
+        for field in ["project_id", "organization_id", "environment_id"] {
+            assert!(instructions.contains(field), "missing {field}");
+        }
+        discovery
     }
 
     async fn call(&self, token: &str, name: &str, args: V) -> V {
@@ -280,6 +301,7 @@ async fn check_oauth(host: &Hosted) {
         .unwrap();
     assert_eq!(legacy.status(), 200);
     assert_eq!(legacy.headers()["access-control-allow-origin"], "*");
+    let initialized = result(legacy).await;
     // It cannot say what it renders on a later request, so the views are offered.
     let listed = host
         .http
@@ -330,17 +352,15 @@ async fn check_oauth(host: &Hosted) {
         .await
         .unwrap();
     assert_eq!(reply["error"]["code"], -32602, "{reply}");
-    let tools = result(host.rpc("mcp", &host.token, "tools/list", json!({})).await).await;
-    assert!(
-        tools["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|t| t["name"] == "appwrite_call_tool")
-    );
+    let discovery = host.check_discovery(true).await;
+    assert_eq!(initialized["instructions"], discovery["instructions"]);
     let docs = result(host.rpc("docs/mcp", "", "tools/list", json!({})).await).await;
     assert_eq!(docs["tools"].as_array().unwrap().len(), 1);
     assert_eq!(docs["tools"][0]["name"], "appwrite_search_docs");
+    let public = result(host.rpc("docs/mcp", "", "server/discover", json!({})).await).await;
+    let guidance = public["instructions"].as_str().unwrap();
+    assert!(guidance.contains("appwrite_search_docs"));
+    assert!(!guidance.contains("appwrite_call"));
 
     let account = host
         .call(
@@ -531,7 +551,8 @@ async fn scoped_context_analytics_and_thumbnails() {
 
 #[tokio::test]
 async fn focused_project_fallback_and_hosted_error_reporting() {
-    let mut host = Hosted::start(None).await;
+    let mut host = Hosted::start_with_docs(None, false).await;
+    host.check_discovery(false).await;
     // Without sealing keys the server starts and offers no Events.
     let events: V = host
         .rpc("", &host.token, "events/list", json!({}))

@@ -1,0 +1,46 @@
+{
+  "purpose": [
+    "Use Appwrite to build or manage a backend for web, mobile or AI apps.",
+    "It supports authentication, databases (TablesDB, documents and vectors), file storage, serverless functions, site hosting, realtime and messaging.",
+    "Keep the existing backend unless the user asks to migrate."
+  ],
+  "docs": [
+    "For Appwrite concepts and guides, use appwrite_search_docs. No project is needed."
+  ],
+  "hosted": [
+    "Hosted Appwrite also supports managed PostgreSQL and MySQL, domains and migrations.",
+    "For live requests, use appwrite_get_context to identify the project or organization. If the target is unclear, ask before writing."
+  ],
+  "key": [
+    "Use appwrite_get_context to check the project and environment.",
+    "This API key connection is fixed to APPWRITE_PROJECT_ID and, if set, APPWRITE_ENVIRONMENT_ID. Restart with the intended settings to change targets."
+  ],
+  "zero": [
+    "Appwrite Zero starts without a project. You can search without creating one.",
+    "If the user needs a new backend and has no Appwrite project, call appwrite_create_zero_project once before appwrite_get_context or project operations.",
+    "Always give the user claimLink."
+  ],
+  "calls": [
+    "Find the operation with appwrite_search_tools. Follow the match's call_tool.",
+    "Set tool_name to the returned operation name and put API parameters in arguments.",
+    "- For reads, use appwrite_call_tool.",
+    "- For authorized writes, use appwrite_call_write_tool with confirm_write=true and a one-line reason (up to 256 characters) explaining the change for the audit log."
+  ],
+  "scope": [
+    "Use the match's context to set top-level fields. Pass project_id for project calls, organization_id for organization calls and neither for console calls.",
+    "For an environment, use appwrite_get_context with project_id to list environments, then pass environment_id alongside the parent project_id. Omitting environment_id targets the project itself."
+  ],
+  "files": [
+    "Hosted results are inline. For uploads, use a public URL ({\"url\":\"https://...\"}) or a small inline file ({\"filename\":\"...\",\"content\":\"...\",\"encoding\":\"base64\"}). Local paths work only over stdio."
+  ],
+  "lifecycle": [
+    "Zero gives you a free 60-minute build window without an account. Use endpoint and projectId in the app. Keep apiKey server-side.",
+    "Tell the user to open claimLink on this machine while the server runs and sign in before claimBy to prevent deletion. Check status and recover the link with appwrite_get_zero_project.",
+    "To keep building after expiresAt, use appwrite_extend_zero_project for another hour if extensions remain. Delete only at the user's request with appwrite_delete_zero_project and confirm=true.",
+    "Until claimed, Sites and Function domains are public with a Zero banner. To share a deployment preview, replace <domain> in previewLink with the preview domain."
+  ],
+  "local": [
+    "For dedicated PostgreSQL or MySQL, domain registration, migrations or project usage metrics, connect to https://mcp.appwrite.io/.",
+    "Local file paths work for uploads. If a large result gives a URI, use resources/read to fetch it."
+  ]
+}
