@@ -1,24 +1,59 @@
 name: CI
+
 on:
   pull_request:
   push:
     branches: [main]
+
 permissions:
   contents: read
+
+env:
+  RUST_VERSION: 1.100.0
+  CARGO_MACHETE_VERSION: 0.10.1
+  CARGO_LLVM_COV_VERSION: 0.9.4
+  ACTIONLINT_VERSION: v1.7.12
+  PRETTIER_VERSION: 3.10.3
+
 jobs:
+  workflows:
+    name: Workflow checks
+    runs-on: ubuntu-latest
+    steps:
+      - &checkout
+        name: Check out code
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - name: Lint GitHub Actions
+        run: go run "github.com/rhysd/actionlint/cmd/actionlint@$ACTIONLINT_VERSION"
+      - name: Check workflow formatting
+        run: npx --yes "prettier@$PRETTIER_VERSION" --check .github/workflows
+
   tests:
     name: Tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
-      - run: rustup toolchain install 1.100.0 --profile minimal --component rustfmt,clippy && rustup default 1.100.0
-      - run: node scripts/catalog.mjs --check
-      - run: cargo fmt --check
-      - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: sudo apt-get update && sudo apt-get install -y redis-server
-      - run: cargo test --release --locked
+      - *checkout
+      - name: Set up Rust, rustfmt and Clippy
+        run: >-
+          rustup toolchain install "$RUST_VERSION" --profile minimal --component rustfmt,clippy &&
+          rustup default "$RUST_VERSION"
+
+      - name: Check the operator catalog
+        run: node scripts/catalog.mjs --check
+      - name: Check Rust formatting
+        run: cargo fmt --check
+      - name: Run Clippy with warnings as errors
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Install Redis for the push test
+        run: sudo apt-get update && sudo apt-get install -y redis-server
+      - name: Run the release test suite
+        run: cargo test --release --locked
+
       - name: Live storage smoke test
-        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        if: >-
+          github.event_name != 'pull_request' ||
+          github.event.pull_request.head.repo.full_name == github.repository
         env:
           APPWRITE_PROJECT_ID: ${{ secrets.APPWRITE_PROJECT_ID }}
           APPWRITE_API_KEY: ${{ secrets.APPWRITE_API_KEY }}
@@ -29,6 +64,7 @@ jobs:
           else
             echo "Live storage test skipped because integration credentials are unavailable." >> "$GITHUB_STEP_SUMMARY"
           fi
+
       - name: Additional Clippy diagnostics
         shell: bash
         continue-on-error: true
@@ -43,25 +79,40 @@ jobs:
             grep -E '^(src|scripts)/.*warning:' "$RUNNER_TEMP/clippy.txt" || true
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
   dependencies:
     name: Unused dependencies
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
-      - run: rustup toolchain install 1.100.0 --profile minimal && rustup default 1.100.0
-      - run: cargo install --locked cargo-machete@0.10.1
-      - run: cargo machete
+      - *checkout
+      - name: Set up Rust
+        run: >-
+          rustup toolchain install "$RUST_VERSION" --profile minimal &&
+          rustup default "$RUST_VERSION"
+
+      - name: Install cargo-machete
+        run: cargo install --locked "cargo-machete@$CARGO_MACHETE_VERSION"
+      - name: Check for unused dependencies
+        run: cargo machete
       - name: Duplicate dependency versions
         run: cargo tree --locked -d --depth 0 >> "$GITHUB_STEP_SUMMARY"
+
   coverage:
     name: Rust coverage (advisory)
     runs-on: ubuntu-latest
     continue-on-error: true
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
-      - run: rustup toolchain install 1.100.0 --profile minimal --component llvm-tools-preview && rustup default 1.100.0
-      - run: sudo apt-get update && sudo apt-get install -y redis-server
-      - run: cargo install --locked cargo-llvm-cov@0.9.4
+      - *checkout
+      - name: Set up Rust and LLVM tools
+        run: >-
+          rustup toolchain install "$RUST_VERSION" --profile minimal --component llvm-tools-preview &&
+          rustup default "$RUST_VERSION"
+
+      - name: Install Redis for the push test
+        run: sudo apt-get update && sudo apt-get install -y redis-server
+      - name: Install cargo-llvm-cov
+        run: cargo install --locked "cargo-llvm-cov@$CARGO_LLVM_COV_VERSION"
+
       - name: Measure handwritten Rust coverage
         shell: bash
         run: |
@@ -72,9 +123,11 @@ jobs:
             sed -n '/^Filename/,$p' "$RUNNER_TEMP/coverage.txt"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
   docker:
     name: Build / Docker
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
-      - run: docker build -t appwrite-mcp:ci .
+      - *checkout
+      - name: Build the MCP server image
+        run: docker build -t appwrite-mcp:ci .
