@@ -1,35 +1,25 @@
 # Tool surface
 
-The server boots in a compact workflow: the MCP client sees a small
-operator-style surface while the full Appwrite catalog stays internal and is
-searched at runtime.
+Use `tools/list` to see the tools available to your MCP client. To find an
+Appwrite method, call `appwrite_search_tools` or read the full catalog for
+your connection with `resources/read` at `appwrite://operator/catalog`.
 
 ```mermaid
 flowchart LR
-    M[Model] -->|sees| E
+    M[Model] -->|calls| E
 
-    subgraph E[Exposed surface — up to 5 tools]
-        C[appwrite_get_context]
+    subgraph E[Core tools]
         ST[appwrite_search_tools]
+        C[appwrite_get_context]
         CT[appwrite_call_tool]
         WT[appwrite_call_write_tool]
-        SD[appwrite_search_docs *]
     end
 
-    ST -.searches.-> CAT
-    CT -.reads.-> CAT
-    WT -.mutates.-> CAT
-
-    subgraph CAT[Internal catalog — authentication-aware]
-        direction LR
-        K[OAuth: 46 services / 1193 tools<br/>API key: 30 services / 795 tools]
-    end
-
-    CT -->|large output| R[(MCP resource<br/>preview + URI)]
+    ST -->|searches| CAT[Method catalog for this connection]
+    C -->|requests context| API[Appwrite API]
+    CT -->|reads| API
+    WT -->|writes| API
 ```
-
-`*` `appwrite_search_docs` is registered only when the docs index **and**
-`OPENAI_API_KEY` are present — see [Documentation search](documentation-search.md).
 
 ## Exposed tools
 
@@ -39,15 +29,24 @@ flowchart LR
 | `appwrite_search_tools` | Searches the internal catalog at runtime. |
 | `appwrite_call_tool` | Runs a read catalog tool (`list`, `get`). |
 | `appwrite_call_write_tool` | Runs every other catalog tool (create, update, delete, upsert, unknown verbs). Requires `confirm_write=true` and a `reason`. |
-| `appwrite_search_docs` | Semantic search over Appwrite docs (conditional — see above). |
-| `appwrite_create_zero_project` | Zero mode only: creates a temporary project with no account and points the other tools at it. |
-| `appwrite_get_zero_project` | Zero mode only: status, `expiresAt`, `claimBy` and `claimLink` of this session's Zero project. |
+| `appwrite_search_docs` | Searches the [documentation](documentation-search.md) when `OPENAI_API_KEY` is set. |
+| `appwrite_send_feedback` | Sends feedback about the MCP server to Appwrite over the hosted HTTP transport. |
+| `appwrite_show` | Opens an interactive [MCP Apps view](apps.md) in a supported client. |
+| `appwrite_view_write` | Lets the view perform a supported action with `confirm_write=true`. The reason is optional. |
 
-**Zero mode**: stdio started with neither `APPWRITE_PROJECT_ID` nor
-`APPWRITE_API_KEY` skips startup validation and adds the two Zero tools.
-`appwrite_get_context`, `appwrite_call_tool`, `appwrite_call_write_tool` and
-the MCP Apps view tools refuse until a Zero project exists; after that they
-operate on it for the rest of the session.
+## Zero mode
+
+Leave both `APPWRITE_PROJECT_ID` and `APPWRITE_API_KEY` unset when starting
+`stdio` to enable [Appwrite Zero](self-hosted.md#no-account-appwrite-zero).
+You can search the catalog immediately. Create a project before requesting
+context, calling project methods or opening a view.
+
+| Tool | What it does |
+| --- | --- |
+| `appwrite_create_zero_project` | Creates a temporary project and selects it for this session. |
+| `appwrite_get_zero_project` | Returns the project's status, `expiresAt`, `claimBy`, `claimLink` and `extensionsRemaining`. |
+| `appwrite_extend_zero_project` | Adds an hour to the build window, up to `claimBy`. An expired window can resume with its data intact. |
+| `appwrite_delete_zero_project` | Permanently deletes the project and its data. Requires `confirm=true`. |
 
 ## Behavior
 
@@ -66,8 +65,9 @@ operate on it for the rest of the session.
   idempotent, `appwrite_call_write_tool` is destructive. Each search result
   names its `call_tool`, and calling a tool through the other one returns an
   error naming the right one.
-- **Writes** require `confirm_write=true` and a `reason`: one line, at most 256
-  characters, saying why the change is made. It is sent as `X-Appwrite-Reason`
+- **Operator writes** through `appwrite_call_write_tool` require
+  `confirm_write=true` and a one-line `reason` of at most 256 characters.
+  The server sends the reason as `X-Appwrite-Reason`
   (percent-encoded like `encodeURIComponent`), and Appwrite records it on the
   project's audit log, shown in the Activity tab next to the change. A reason
   Appwrite would refuse (blank, too long, or with line breaks or other control
@@ -88,13 +88,8 @@ operate on it for the rest of the session.
   `context=organization`, or `context=project`. Hosted calls enforce the required
   top-level `organization_id` or `project_id` before making a request.
 - **Access** is still gated per-route by the scopes granted to the OAuth token.
-- **Hosted OAuth** registers all 46 services and 1193 methods shipped by
-  `appwrite-console` 0.22.0. This adds console control-plane services including
-  projects, organizations, domains, migrations, dedicated databases, usage, VCS,
-  vectors, WAF, notifications, and regions.
-- **API-key stdio** deliberately registers only the 795 project-key-compatible
-  methods across 30 services. It includes the new DocumentsDB, VectorsDB,
-  text-embeddings and Analytics APIs, while console administration methods
-  remain hidden.
-- **Registration** remains SDK-driven, with the authentication profile policy
-  applied while the internal catalog is built.
+- **Catalog selection** depends on the transport. Hosted OAuth includes
+  console methods such as creating projects and managing domains.
+  [API-key stdio](self-hosted.md) uses the project-key subset. Run the
+  [catalog check](catalog.md) to see the method totals for both transports
+  in your checkout.

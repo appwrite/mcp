@@ -1,16 +1,14 @@
 # Documentation search
 
-`appwrite_search_docs` runs semantic search over the Appwrite documentation
-entirely in-process (replacing the standalone docs MCP server). It needs no
-`project_id`. Each query is embedded with OpenAI's `text-embedding-3-small` model,
-matched against a prebuilt index by cosine similarity, and the top-ranked pages
-are returned with their full content.
+`appwrite_search_docs` searches the Appwrite documentation without a
+`project_id`. The server embeds each query with OpenAI's `text-embedding-3-small`
+model, ranks chunks locally by cosine similarity and returns the full content
+of matching pages.
 
-The index is a single committed artifact, `src/mcp_server_appwrite/data/docs_index.npz`,
-shipped in the image. It holds the chunk vectors, the chunk to page map, the
-chunk hashes, and the page metadata as an embedded `meta.json` member. The tool
-registers **only** when both the artifact and `OPENAI_API_KEY` are available;
-otherwise the server boots without it.
+The [search implementation](../src/docs.rs) embeds the committed index
+(`src/mcp_server_appwrite/data/docs_index.npz`) in the server binary at build
+time. Set `OPENAI_API_KEY` at startup to enable search. Without it, the server
+omits the tool and both HTTP routes below.
 
 ## Runtime configuration
 
@@ -22,7 +20,7 @@ otherwise the server boots without it.
 
 ## Search route
 
-The deprecated docs MCP server at `mcp-for-docs.appwrite.io` has no OAuth session to use, so it searches through this public route instead of the MCP endpoint:
+To search without an MCP client or sign-in, send a JSON query to `/docs/search`.
 
 ```bash
 curl -X POST https://mcp.appwrite.io/docs/search \
@@ -30,34 +28,35 @@ curl -X POST https://mcp.appwrite.io/docs/search \
   -d '{"query": "create a row"}'
 ```
 
-It answers `{"results": [{"path", "title", "description", "score", "content"}]}` with up to 5 pages, `400` for an invalid query or one over 500 characters, `413` for a body over 16 KiB, and `502` when the embedding request fails. The route exists only when documentation search is available.
+The response contains a `results` array with up to five pages. Each page has
+`path`, `title`, `description`, `score` and `content`. The route returns `400`
+for an invalid query, `413` for a body over 16 KiB and `502` if the embedding
+request fails. Queries must contain at least three characters after trimming
+and at most 500 characters before trimming.
 
 ## Public docs MCP server
 
-`https://mcp.appwrite.io/docs/mcp` is a second MCP server, built in `docs_server.py`, that needs no sign-in. Its only tool is `appwrite_search_docs`, so agents and clients that never connect a project can still answer questions from the docs. It replaces `mcp-for-docs.appwrite.io` for clients that have no user to sign in. Like `/docs/search`, it is served only when documentation search is available.
+Connect to `https://mcp.appwrite.io/docs/mcp` to use `appwrite_search_docs`
+without signing in. The [HTTP server](../src/auth.rs) exposes only that tool
+on this endpoint.
 
 ## Rebuilding the index
 
-Re-run when the docs change, then commit the refreshed artifact:
+With `OPENAI_API_KEY` exported in your shell, run the same command as the
+[daily refresh](../.github/workflows/update-docs-index.yml) from the repository root.
 
 ```bash
-OPENAI_API_KEY=sk-... uv run python scripts/build_docs_index.py
+cargo run --release --locked --bin build-docs-index
 ```
 
-The script fetches the docs as published on appwrite.io: it reads the page
-index at `/docs/llms.txt`, downloads each page's Markdown export
-(`/docs/<slug>.md`), chunks the pages, embeds the chunks, and writes the
-artifact to `data/`. Pages listed in the index but not published (feature-gated
-content answering 404) are skipped.
+The [index builder](../scripts/index.rs) reads `/docs/llms.txt` and downloads
+each page's Markdown export. It skips missing pages, reuses cached vectors
+for unchanged chunks and sends only new or edited chunks to OpenAI. It replaces
+the index atomically when the content changes. Rebuild the server to use the
+updated index.
 
-Builds are deterministic: each page stores a hash of its title, description,
-and body, and each chunk vector stores the hash of its text. Chunks already
-present in the committed artifact reuse their vectors, so an unchanged
-documentation set produces a byte-identical file and no spurious commit or
-release. The artifact is written to the side and renamed into place, so an
-interrupted build cannot leave a partial index behind. Only new or
-edited chunks are sent to OpenAI. The script prints the added, changed, and
-removed pages, and can write the same report as JSON. Optional build env vars:
+The command prints page, chunk and embedding totals. Set `DOCS_REPORT_FILE`
+to see which pages were added, changed or removed.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
@@ -68,9 +67,8 @@ removed pages, and can write the same report as JSON. Optional build env vars:
 
 ## Daily refresh
 
-`.github/workflows/update-docs-index.yml` rebuilds the index every day. When the
-artifact is unchanged the job writes "No changes" to its summary and stops. When
-it changed, the job commits the artifact, renders the build report with
-`scripts/docs_release_notes.py` into release notes listing the added, updated,
-and removed pages with links, publishes a patch release with those notes, and
-dispatches the publish and production workflows.
+The workflow runs daily at midnight UTC. If the index is unchanged, it skips
+the release. Otherwise it renders the report with
+[`scripts/docs-release-notes.mjs`](../scripts/docs-release-notes.mjs), commits
+the index to `main`, creates a patch release and deploys that tag to production.
+The daily refresh skips PyPI publishing.
