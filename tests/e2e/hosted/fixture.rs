@@ -87,9 +87,16 @@ impl Fixture {
     }
 
     pub fn token(&self, sub: &str, aud: &str, lifetime: i64) -> String {
+        self.sign(&self.claims(sub, aud, lifetime))
+    }
+
+    pub fn claims(&self, sub: &str, aud: &str, lifetime: i64) -> V {
+        json!({"sub":sub,"aud":aud,"iss":self.issuer,
+            "exp":chrono::Utc::now().timestamp()+lifetime})
+    }
+
+    pub fn sign(&self, claims: &V) -> String {
         let header = URL.encode(br#"{"alg":"RS256","kid":"test"}"#);
-        let claims = json!({"sub":sub,"aud":aud,"iss":self.issuer,
-            "exp":chrono::Utc::now().timestamp()+lifetime});
         let message = format!("{header}.{}", URL.encode(claims.to_string()));
         let mut signature = vec![0; self.key.public_key().modulus_len()];
         self.key

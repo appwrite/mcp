@@ -204,10 +204,24 @@ async fn oauth_docs_and_concurrent_project_isolation() {
 }
 
 async fn check_oauth(host: &Hosted) {
+    let nbf = |value: V| {
+        let mut claims = host.fixture.claims("a", &host.url, 120);
+        claims["nbf"] = value;
+        host.fixture.sign(&claims)
+    };
+    let now = chrono::Utc::now().timestamp();
+    let valid = nbf(json!(now - 60));
+    assert_eq!(
+        host.rpc("", &valid, "tools/list", json!({})).await.status(),
+        200
+    );
     for bearer in [
         String::new(),
         host.fixture.token("a", "different", 120),
         host.fixture.token("a", &host.url, -120),
+        nbf(json!(now + 3600)),
+        // jsonwebtoken before 10.3 skipped a not-before claim of the wrong type.
+        nbf(json!((now + 3600).to_string())),
     ] {
         assert_eq!(
             host.rpc("", &bearer, "tools/list", json!({}))
