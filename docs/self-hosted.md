@@ -3,12 +3,11 @@
 Running your own Appwrite instance? Run the MCP server locally over `stdio` and
 authenticate with a project API key instead of OAuth.
 
-The local API-key catalog is intentionally smaller than the hosted OAuth catalog:
-it exposes 740 project-key-compatible methods across 29 services. DocumentsDB,
-VectorsDB, and text embeddings are available, but console control-plane services
-such as organizations, domains, projects, billing, migrations, dedicated
-databases, usage administration, VCS administration, and WAF administration are
-hidden because project API keys cannot authenticate those routes.
+The local catalog includes project API key methods for DocumentsDB, VectorsDB,
+text embeddings and other services. Use `appwrite_search_tools` to
+find a method or read the `appwrite://operator/catalog` MCP resource for the
+full list in your installed version. Your key's scopes determine which calls
+Appwrite permits.
 
 ## Setup
 
@@ -45,14 +44,15 @@ For a local Docker Appwrite instance the endpoint is typically
 
 ## No account: Appwrite Zero
 
-Start the server with neither `APPWRITE_PROJECT_ID` nor `APPWRITE_API_KEY` and
-it boots in Zero mode. The agent calls `appwrite_create_zero_project` to get a
-temporary project (endpoint, project ID and an API key valid for 60 minutes),
-and the other tools then operate on it. Open the returned `claimLink` and sign in
-to keep the project; an unclaimed one is deleted.
-Until then its Sites and function domains are public under a "Powered by
-Appwrite Zero" banner. Deployment preview domains open through the returned
-`previewLink`, with `<domain>` replaced by the preview domain.
+Leave both `APPWRITE_PROJECT_ID` and `APPWRITE_API_KEY` unset to start in
+[Zero mode](tool-surface.md#zero-mode). Call `appwrite_create_zero_project` to
+start a temporary project with an initial one-hour build window. Open the
+returned `claimLink` and sign in before `claimBy` to keep the project.
+Appwrite deletes unclaimed projects after that deadline.
+
+Until you claim the project, its Sites and function domains are public under
+a "Powered by Appwrite Zero" banner. To open a deployment preview, replace
+`<domain>` in the returned `previewLink` with the preview domain.
 
 The claim code and the preview access token never reach the agent: anyone with
 the claim code can claim the project. `claimLink` and `previewLink` point at a
