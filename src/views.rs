@@ -79,7 +79,7 @@ impl View<'_> {
         self.state
             .execute(
                 Some(self.account),
-                "appwrite_show",
+                api::Call::ViewRead,
                 &args,
                 &V::Null,
                 self.ctx,
@@ -444,7 +444,10 @@ pub async fn call(
                 "appwrite_view_write runs {tool} only with confirm_write=true."
             )));
         }
-        let doc = match state.execute(Some(account), name, a, params, ctx).await? {
+        let doc = match state
+            .execute(Some(account), api::Call::ViewWrite, a, params, ctx)
+            .await?
+        {
             api::Execution::Protocol(result) => return Ok(result),
             api::Execution::Document(document) => document,
         };
