@@ -459,6 +459,10 @@ async fn check_hosted_skill(host: &Hosted, discovery: &V) {
     )
     .await;
     check_skill(discovery, &list, &get, &read);
+    check_skill_operations(&read, async |args| {
+        host.call(&host.token, "appwrite_search_tools", args).await
+    })
+    .await;
     for (method, params) in [
         ("skills/list", json!({"cursor":"unknown"})),
         ("skills/get", json!({"uri":"skill://other/SKILL.md"})),

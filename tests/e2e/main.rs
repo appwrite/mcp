@@ -62,6 +62,24 @@ fn check_skill(discovery: &V, list: &V, get: &V, read: &V) {
     );
 }
 
+// Follow the skill's exact-name lookup on each transport's own catalog.
+async fn check_skill_operations(read: &V, mut search: impl AsyncFnMut(V) -> V) {
+    let markdown = read["contents"][0]["text"].as_str().unwrap();
+    let operations = regex::Regex::new(r"\btables_db_\w+\b").unwrap();
+    for operation in operations.find_iter(markdown) {
+        let name = operation.as_str();
+        let result = search(json!({
+            "query": name, "service_hints": ["tables_db"], "limit": 1, "include_mutating": true
+        }))
+        .await;
+        assert!(
+            text(&result).contains(&format!("tool={name} ")),
+            "skill operation {name} did not resolve: {}",
+            text(&result)
+        );
+    }
+}
+
 fn server(endpoint: &str) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_mcp-server-appwrite"));
     cmd.env_clear();

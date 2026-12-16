@@ -87,7 +87,8 @@ impl Session {
     }
 
     async fn check_skill(&mut self) {
-        let params = json!({"_meta":request_meta(json!({}))});
+        let meta = request_meta(json!({}));
+        let params = json!({"_meta":meta});
         let discovery = self.request("server/discover", params.clone()).await;
         if !self.instructions.is_empty() {
             assert_eq!(discovery["instructions"], self.instructions);
@@ -98,6 +99,14 @@ impl Session {
         let get = self.request("skills/get", target.clone()).await;
         let read = self.request("resources/read", target).await;
         check_skill(&discovery, &list, &get, &read);
+        check_skill_operations(&read, async |args| {
+            self.request(
+                "tools/call",
+                json!({"_meta":meta,"name":"appwrite_search_tools","arguments":args}),
+            )
+            .await
+        })
+        .await;
     }
 
     async fn check_no_skill(&mut self, mut params: V) {
