@@ -124,6 +124,9 @@ async fn cleanup(fixture: &Fixture) {
 async fn signed_push_cancellation_expiry_and_redis_outage() {
     let (mut redis, url) = redis().await;
     let mut host = Hosted::start(Some(&url)).await;
+    let discovery = host.check_discovery(true).await;
+    assert!(discovery["capabilities"]["extensions"]["io.modelcontextprotocol/events"].is_object());
+    assert_eq!(discovery["capabilities"]["extensions"][SKILLS], json!({}));
     assert_eq!(
         host.rpc("", "", "events/list", json!({})).await.status(),
         401

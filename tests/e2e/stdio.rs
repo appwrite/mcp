@@ -22,19 +22,23 @@ impl Session {
         Self::start_with_capabilities(cmd, json!({})).await
     }
 
-    async fn start_with_capabilities(mut cmd: Command, capabilities: V) -> Self {
+    fn spawn(mut cmd: Command) -> Self {
         let mut child = cmd
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
         let lines = BufReader::new(child.stdout.take().unwrap()).lines();
-        let mut session = Self {
+        Self {
             child,
             lines,
             id: 0,
             instructions: String::new(),
-        };
+        }
+    }
+
+    async fn start_with_capabilities(cmd: Command, capabilities: V) -> Self {
+        let mut session = Self::spawn(cmd);
         let initialized = session
             .request(
                 "initialize",
@@ -44,6 +48,7 @@ impl Session {
                 }),
             )
             .await;
+        assert!(initialized["capabilities"]["extensions"][SKILLS].is_null());
         session.instructions = initialized["instructions"].as_str().unwrap().to_owned();
         session
             .send(json!({"jsonrpc":"2.0","method":"notifications/initialized","params":{}}))
@@ -61,7 +66,7 @@ impl Session {
             .unwrap();
     }
 
-    async fn request(&mut self, method: &str, params: V) -> V {
+    async fn exchange(&mut self, method: &str, params: V) -> V {
         self.id += 1;
         self.send(json!({"jsonrpc":"2.0","id":self.id,"method":method,"params":params}))
             .await;
@@ -72,8 +77,50 @@ impl Session {
             .expect("server exited early");
         let msg: V = serde_json::from_str(&line).unwrap();
         assert_eq!(msg["id"], self.id);
+        msg
+    }
+
+    async fn request(&mut self, method: &str, params: V) -> V {
+        let msg = self.exchange(method, params).await;
         assert!(msg["result"].is_object(), "{}", msg["error"]);
         msg["result"].clone()
+    }
+
+    async fn check_skill(&mut self) {
+        let meta = request_meta(json!({}));
+        let params = json!({"_meta":meta});
+        let discovery = self.request("server/discover", params.clone()).await;
+        if !self.instructions.is_empty() {
+            assert_eq!(discovery["instructions"], self.instructions);
+        }
+        let list = self.request("skills/list", params.clone()).await;
+        let mut target = params;
+        target["uri"] = json!(SKILL_URI);
+        let get = self.request("skills/get", target.clone()).await;
+        let read = self.request("resources/read", target).await;
+        check_skill(&discovery, &list, &get, &read);
+        check_skill_operations(&read, async |args| {
+            self.request(
+                "tools/call",
+                json!({"_meta":meta,"name":"appwrite_search_tools","arguments":args}),
+            )
+            .await
+        })
+        .await;
+    }
+
+    async fn check_no_skill(&mut self, mut params: V) {
+        if params.get("_meta").is_some() {
+            let discovery = self.request("server/discover", params.clone()).await;
+            assert!(discovery["capabilities"]["extensions"][SKILLS].is_null());
+        }
+        let list = self.exchange("skills/list", params.clone()).await;
+        assert_eq!(list["error"]["code"], -32601, "{list}");
+        params["uri"] = json!(SKILL_URI);
+        let get = self.exchange("skills/get", params.clone()).await;
+        assert_eq!(get["error"]["code"], -32601, "{get}");
+        let read = self.exchange("resources/read", params).await;
+        assert_eq!(read["error"]["code"], -32602, "{read}");
     }
 
     async fn call(&mut self, name: &str, args: V) -> V {
@@ -279,6 +326,7 @@ async fn zero_expiry_claim_and_confirmed_removal() {
     let mut empty = Session::start(server(&endpoint)).await;
     let tools = empty.request("tools/list", json!({})).await;
     check_instructions(&empty.instructions, &tools, false);
+    empty.check_no_skill(json!({})).await;
     let (setup, _) = empty
         .instructions
         .split_once("appwrite_get_context")
@@ -294,6 +342,16 @@ async fn zero_expiry_claim_and_confirmed_removal() {
         assert!(empty.instructions.contains(required), "missing {required}");
     }
     empty.finish().await;
+
+    // Modern stdio starts with discovery. Loading the skill needs no Zero project.
+    let mut modern = Session::spawn(server(&endpoint));
+    modern.check_skill().await;
+    let listed = modern
+        .request("tools/list", json!({"_meta":request_meta(json!({}))}))
+        .await;
+    assert_eq!(listed["tools"], tools["tools"]);
+    modern.finish().await;
+    assert!(api.received_requests().await.unwrap().is_empty());
 
     // The longest combination includes docs search and all deprecated flags.
     let flags = "--tablesdb --users --teams --storage --functions --messaging --locale --avatars --sites --databases --all";
@@ -466,6 +524,36 @@ async fn argument_aliases_integer_precision_and_archive_types() {
         .env("OPENAI_BASE_URL", api.uri())
         .env("APPWRITE_ENVIRONMENT_ID", "qa");
     let mut session = Session::start(cmd).await;
+    session.check_no_skill(json!({})).await;
+    let mut legacy = request_meta(json!({}));
+    legacy["io.modelcontextprotocol/protocolVersion"] = json!("2025-11-25");
+    session.check_no_skill(json!({"_meta":legacy})).await;
+    session.check_skill().await;
+    let mut deletion = json!({
+        "_meta":request_meta(json!({"elicitation":{"form":{}}})),
+        "name":"appwrite_call_write_tool",
+        "arguments":{
+            "tool_name":"tables_db_delete_index","confirm_write":true,
+            "reason":"Remove the obsolete index",
+            "arguments":{"database_id":"shop","table_id":"orders","key":"by_customer"}
+        }
+    });
+    let approval = session.request("tools/call", deletion.clone()).await;
+    assert_eq!(approval["resultType"], "input_required");
+    assert_eq!(
+        approval["inputRequests"]["confirm"]["params"]["mode"],
+        "form"
+    );
+    deletion["inputResponses"] = json!({"confirm":{"action":"decline"}});
+    let refused = session.request("tools/call", deletion).await;
+    assert_eq!(refused["isError"], true);
+    assert!(
+        api.received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .all(|r| r.method != "DELETE")
+    );
     let tools = session.request("tools/list", json!({})).await;
     check_instructions(&session.instructions, &tools, true);
     for args in [
