@@ -26,7 +26,7 @@ strsim = {version="0.11"}
 base64 = {version="0.23"}
 uuid = {version="1",features=["v4"]}
 regex = {version="1"}
-jsonwebtoken = {version="9"}
+jsonwebtoken = {version="10",features=["aws_lc_rs"]}
 zip = {version="9",default-features=false,features=["deflate"]}
 percent-encoding = {version="2"}
 rmcp = { version = "=3.13.0", default-features = false, features = ["server", "transport-io", "transport-streamable-http-server"] }
