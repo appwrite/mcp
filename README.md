@@ -338,15 +338,23 @@ A browser window opens to authenticate on first connect.
 
 </details>
 
-## TablesDB schema skill
+## MCP skills
 
-Clients that support [MCP Skills](https://modelcontextprotocol.io/extensions/skills/overview) can discover [`tablesdb-schema`](src/mcp_server_appwrite/assets/skills/tablesdb-schema/SKILL.md) on authenticated HTTP and local stdio connections, including Zero. The client loads the instructions on demand. Existing tools, permissions and write confirmations stay the same.
-
-Try asking “In Shop staging, check if we need an index for orders by customer. Show me the plan first.” With a server named `appwrite`, you can also use `/appwrite:tablesdb-schema` in clients that support slash commands.
+Clients that support [MCP Skills](https://modelcontextprotocol.io/extensions/skills/overview) can discover skills on authenticated HTTP and local stdio connections, including Zero. The client loads instructions on demand. The examples below use a server named `appwrite` in a client that supports slash commands.
 
 - In [Claude Code](https://code.claude.com/docs/en/mcp#use-skills-from-mcp-servers), check `/mcp` → **appwrite** → **View skills** in an eligible interactive session. Team and Enterprise accounts require admin enablement.
 - In [VS Code](https://code.visualstudio.com/docs/agent-customization/agent-skills#_use-skills-from-an-mcp-server), use the Copilot harness with `chat.agentHost.mcpSkills.enabled` enabled.
-- In [OpenCode](https://opencode.ai/docs/skills/#mcp-skills) 2.5.1, enable `experimental.mcp_skills` and look for `appwrite:tablesdb-schema`.
+- In [OpenCode](https://opencode.ai/docs/skills/#mcp-skills) 2.5.1, enable `experimental.mcp_skills` and look for the `appwrite:` prefix.
+
+### TablesDB schema skill
+
+Use [`/appwrite:tablesdb-schema`](src/mcp_server_appwrite/assets/skills/tablesdb-schema/SKILL.md) to plan or verify schema changes. Try “In Shop staging, check if we need an index for orders by customer. Show me the plan first.”
+
+### Create Site skill
+
+Try [`/appwrite:create-site`](src/mcp_server_appwrite/assets/skills/create-site/SKILL.md) with “Create a Site named Catalog in Shop staging using Console defaults” or “Create Catalog with Web Analytics off.”
+
+The Console default enables [Web Analytics](https://appwrite.io/docs/products/analytics/properties) for production domains. Preview deployments are excluded. Tracked pageviews and events count toward [Analytics usage](https://appwrite.io/docs/products/analytics/limits). If you haven't chosen, the skill tells the agent to ask first. Clients without MCP Skills can also [set this choice in `sites_create`](docs/tool-surface.md#web-analytics-for-new-sites).
 
 ## Reasons and environments
 

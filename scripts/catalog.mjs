@@ -126,6 +126,9 @@ function binding(route) {
   const keys = new Map(
     Object.keys(schema.properties).map((k) => [normalize(k), k]),
   );
+  // MCP applies this choice through sites_update_analytics after creation.
+  // A future SDK parameter of the same name must go through review.
+  if (name === "sites_create") keys.delete("analytics");
   const resolve = (k) => {
     const key = normalize(k);
     const field =

@@ -459,22 +459,9 @@ async fn check_oauth(host: &Hosted) {
 }
 
 async fn check_hosted_skill(host: &Hosted, discovery: &V) {
-    let list = result(host.rpc("", &host.token, "skills/list", json!({})).await).await;
-    // Clients can use the listed manifest directly, without calling skills/get first.
-    let uri = &list["skills"][0]["uri"];
-    let read = result(
-        host.rpc("mcp", &host.token, "resources/read", json!({"uri":uri}))
-            .await,
-    )
-    .await;
-    let get = result(
-        host.rpc("mcp", &host.token, "skills/get", json!({"uri":uri}))
-            .await,
-    )
-    .await;
-    check_skill(discovery, &list, &get, &read);
-    check_skill_operations(&read, async |args| {
-        host.call(&host.token, "appwrite_search_tools", args).await
+    check_skills(discovery, async |method, params| {
+        let path = if method == "skills/list" { "" } else { "mcp" };
+        result(host.rpc(path, &host.token, method, params).await).await
     })
     .await;
     for (method, params) in [
@@ -514,8 +501,51 @@ async fn context_and_views(host: &Hosted) {
         25
     );
 
+    check_site_creation(host).await;
     check_panels(host).await;
     check_previews(host).await;
+}
+
+async fn check_site_creation(host: &Hosted) {
+    let before = host.fixture.requests().await.len();
+    let args = json!({
+        "project_id":"a", "environment_id":"qa-a", "tool_name":"sites_create",
+        "confirm_write":true, "reason":"Create with Analytics",
+        "arguments":{"site_id":"unique()","name":"Shop","framework":"other",
+            "build_runtime":"node-22","analytics":true}
+    });
+    let reply = host
+        .call(&host.token, "appwrite_call_write_tool", args)
+        .await;
+    let site: V = serde_json::from_str(text(&reply)).unwrap();
+    assert_eq!(site["$id"], "generated");
+    assert_eq!(site["analyticsEnabled"], true);
+    assert_eq!(site["analyticsPropertyId"], "property");
+    let requests: Vec<_> = host
+        .fixture
+        .requests()
+        .await
+        .into_iter()
+        .skip(before)
+        .filter(|r| r.url.path().starts_with("/v1/sites"))
+        .collect();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(
+        requests[0].body_json::<V>().unwrap(),
+        json!({
+            "siteId":"unique()", "name":"Shop","framework":"other","buildRuntime":"node-22"
+        })
+    );
+    assert_eq!(
+        requests[1].body_json::<V>().unwrap(),
+        json!({"enabled":true})
+    );
+    for r in requests {
+        assert_eq!(r.headers["x-appwrite-project"], "a");
+        assert_eq!(r.headers["x-appwrite-environment"], "qa-a");
+        assert_eq!(r.headers["x-appwrite-reason"], "Create%20with%20Analytics");
+        assert!(r.headers["authorization"] == format!("Bearer {}", host.token));
+    }
 }
 
 async fn check_panels(host: &Hosted) {
