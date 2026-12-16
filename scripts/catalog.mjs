@@ -48,7 +48,7 @@ function renderInstructions(profile, connection, ...details) {
       `${notice}\n\n${text}`.length <= 4096,
       `${label} exceed 4,096 characters with legacy flags`,
     );
-    profile[name].instructions = text;
+    profile[name].instructions = text.split("\n");
   }
 }
 renderInstructions(contract.http, "hosted", "scope", "files");
@@ -163,12 +163,18 @@ function binding(route) {
 for (const mode of ["http", "stdio"]) {
   const profile = contract[mode];
   const names = new Set();
-  const summary = new Map(
-    JSON.parse(profile.catalog).map((s) => [s.tool_name, s]),
-  );
+  const summary = new Map(profile.catalog.map((s) => [s.tool_name, s]));
+  assert.equal(summary.size, profile.catalog.length, "Duplicate catalog entry");
   for (const route of profile.routes) {
     const { name } = route;
     assert(!names.has(name) && hosted.has(name), name);
+    assert(
+      Array.isArray(route.body) &&
+        route.body.every(
+          (line) => typeof line === "string" && !line.includes("\n"),
+        ),
+      `Expected search result lines for ${name}`,
+    );
     names.add(name);
     const item = summary.get(name);
     assert.equal(

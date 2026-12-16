@@ -469,7 +469,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         if docs.is_some() { "docs" } else { "" }
     )];
     let tools = surface["tools"].take();
-    let mut instructions = string(&surface["instructions"]).to_owned();
+    let mut instructions =
+        serde_json::from_value::<Vec<String>>(surface["instructions"].take())?.join("\n");
     if let Some(m) = &notice {
         instructions = format!("{m}\n\n{instructions}");
     }

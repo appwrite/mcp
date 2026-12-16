@@ -33,7 +33,7 @@ pub struct Route {
     pub transport: Transport,
     pub multipart: bool,
     header: String,
-    body: String,
+    body: Vec<String>,
     tokens: Vec<String>,
 }
 pub struct Index {
@@ -104,7 +104,7 @@ impl Index {
             index,
             routes,
             ids,
-            catalog: serde_json::from_value(data[mode]["catalog"].take())?,
+            catalog: serde_json::to_string_pretty(&data[mode]["catalog"].take())?,
             hints: serde_json::from_value(data["hints"].take())?,
         })
     }
@@ -184,10 +184,10 @@ impl Index {
                 format!(" missing={}", missing.join(", "))
             };
             lines.push(format!(
-                "{}. {}{suffix} score={score}{}",
+                "{}. {}{suffix} score={score}\n   {}",
                 i + 1,
                 r.header,
-                r.body
+                r.body.join("\n   ")
             ));
         }
         lines.push("\nRun each match through its call_tool with tool_name and arguments: reads through appwrite_call_tool, everything else through appwrite_call_write_tool with confirm_write=true and a reason. Full catalog resource: appwrite://operator/catalog".into());
