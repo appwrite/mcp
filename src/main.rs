@@ -8,6 +8,7 @@ mod events;
 mod outbound;
 mod ranking;
 mod result;
+mod skills;
 mod telemetry;
 mod views;
 mod zero;
@@ -96,6 +97,7 @@ struct State {
     tools: [ListToolsResult; 2],
     resources: [ListResourcesResult; 2],
     templates: ListResourceTemplatesResult,
+    skills: Vec<skills::Embedded>,
     store: Mutex<VecDeque<(String, String, String)>>,
     regions: api::Regions,
     sdk: Mutex<VecDeque<(String, appwrite_console::Client)>>,
@@ -113,6 +115,19 @@ struct State {
 struct Server(Arc<State>, bool);
 
 impl Server {
+    fn skills(&self, ctx: &Ctx) -> &[skills::Embedded] {
+        if self.1 || !modern(ctx) {
+            return &[];
+        }
+        &self.0.skills
+    }
+
+    fn server_meta(&self) -> MetaObject {
+        MetaObject(rmcp::object!({
+            "io.modelcontextprotocol/serverInfo": self.get_info().server_info
+        }))
+    }
+
     fn stamp(&self, ctx: &Ctx, v: &mut V) {
         if modern(ctx) {
             if v.get("inputRequests").is_none() {
@@ -228,6 +243,19 @@ impl ServerHandler for Server {
         }
         Ok(info)
     }
+    async fn discover(&self, ctx: Ctx) -> Result<DiscoverResult, ErrorData> {
+        let mut info = self.get_info();
+        // rmcp also accepts discovery probes carrying an older protocol version.
+        if !modern(&ctx)
+            && let Some(extensions) = &mut info.capabilities.extensions
+        {
+            extensions.remove(SKILLS_EXTENSION_ID);
+        }
+        Ok(DiscoverResult::from_server_info(
+            self.supported_protocol_versions().into_owned(),
+            info,
+        ))
+    }
     async fn list_tools(
         &self,
         _: Option<PaginatedRequestParams>,
@@ -239,10 +267,7 @@ impl ServerHandler for Server {
         }
         if modern(&ctx) {
             result.result_type = Some(ResultType::COMPLETE);
-            result.meta.get_or_insert_with(Default::default).insert(
-                "io.modelcontextprotocol/serverInfo".into(),
-                json!(self.get_info().server_info),
-            );
+            result.meta = Some(self.server_meta());
         }
         Ok(result)
     }
@@ -280,6 +305,43 @@ impl ServerHandler for Server {
             typed::<CallToolResult>(result).map(Into::into)
         }
     }
+    async fn list_skills(
+        &self,
+        p: Option<PaginatedRequestParams>,
+        ctx: Ctx,
+    ) -> Result<ListSkillsResult, ErrorData> {
+        let skills = self.skills(&ctx);
+        if skills.is_empty() {
+            return Err(ErrorData::method_not_found::<ListSkillsRequestMethod>());
+        }
+        if p.and_then(|p| p.cursor).is_some() {
+            return Err(ErrorData::invalid_params("Unknown skills cursor", None));
+        }
+        let mut result =
+            ListSkillsResult::with_all_items(skills.iter().map(|s| s.manifest.clone()).collect())
+                .with_ttl_ms(skills::TTL_MS)
+                .with_cache_scope(CacheScope::Private);
+        result.meta = Some(self.server_meta());
+        Ok(result)
+    }
+    async fn get_skill(
+        &self,
+        p: GetSkillRequestParams,
+        ctx: Ctx,
+    ) -> Result<GetSkillResult, ErrorData> {
+        let skills = self.skills(&ctx);
+        if skills.is_empty() {
+            return Err(ErrorData::method_not_found::<GetSkillRequestMethod>());
+        }
+        let skill = skills
+            .iter()
+            .find(|s| s.manifest.uri == p.uri)
+            .ok_or_else(|| ErrorData::invalid_params("Unknown skill URI", None))?;
+        Ok(GetSkillResult::new(skill.manifest.clone())
+            .with_ttl_ms(skills::TTL_MS)
+            .with_cache_scope(CacheScope::Private)
+            .with_meta(self.server_meta()))
+    }
     async fn list_resources(
         &self,
         _: Option<PaginatedRequestParams>,
@@ -294,10 +356,7 @@ impl ServerHandler for Server {
         }
         if modern(&ctx) {
             r.result_type = Some(ResultType::COMPLETE);
-            r.meta.get_or_insert_with(Default::default).insert(
-                "io.modelcontextprotocol/serverInfo".into(),
-                json!(self.0.info.server_info),
-            );
+            r.meta = Some(self.server_meta());
         }
         Ok(r)
     }
@@ -324,6 +383,14 @@ impl ServerHandler for Server {
             return Err(ErrorData::method_not_found::<ReadResourceRequestMethod>());
         }
         let uri = p.uri.as_str();
+        if let Some(skill) = self.skills(&ctx).iter().find(|s| s.manifest.uri == uri) {
+            let file = ResourceContents::text(skill.markdown, uri).with_mime_type("text/markdown");
+            let mut result = ReadResourceResult::new(vec![file])
+                .with_ttl_ms(skills::TTL_MS)
+                .with_cache_scope(CacheScope::Private);
+            result.meta = Some(self.server_meta());
+            return Ok(result.into());
+        }
         let data = if uri == "ui://appwrite/view" || uri == self.0.view {
             json!({"uri":uri,"text":include_str!("mcp_server_appwrite/assets/view.html"),"mimeType":"text/html;profile=mcp-app","_meta":{"ui":{"csp":{},"prefersBorder":true}}})
         } else {
@@ -367,6 +434,9 @@ struct Args {
     port: u16,
     #[arg(long, env = "MCP_CONSOLE_URL", default_value = "")]
     console_url: String,
+    /// Serve the experimental TablesDB schema skill to compatible MCP clients.
+    #[arg(long, env = "MCP_SKILLS")]
+    skills: bool,
 }
 #[tokio::main(worker_threads = 4)]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -408,8 +478,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let resources = mode["resources"].take();
     let templates = serde_json::from_value(json!({"resourceTemplates":mode["templates"].take()}))?;
-    let info=ServerConfig::new(serde_json::from_value(json!({"resources":{"subscribe":false,"listChanged":false},"tools":{"listChanged":false},"extensions":{"io.modelcontextprotocol/ui":{"mimeTypes":["text/html;profile=mcp-app"]}}}))?)
-        .with_server_info(serde_json::from_value(data["info"].take())?).with_instructions(instructions);
+    let mut capabilities: ServerCapabilities = serde_json::from_value(json!({
+        "resources": {"subscribe": false, "listChanged": false},
+        "tools": {"listChanged": false},
+        "extensions": {"io.modelcontextprotocol/ui": {"mimeTypes": ["text/html;profile=mcp-app"]}}
+    }))?;
+    let skills = if args.skills { skills::load()? } else { vec![] };
+    if !skills.is_empty() {
+        capabilities
+            .extensions
+            .get_or_insert_default()
+            .insert(SKILLS_EXTENSION_ID.into(), Default::default());
+    }
+    let info = ServerConfig::new(capabilities)
+        .with_server_info(serde_json::from_value(data["info"].take())?)
+        .with_instructions(instructions);
     let state = State {
         index: Index::load(&mut data, &args.transport)?,
         info,
@@ -418,6 +501,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             json!([{"resources":resources[0]},{"resources":resources[1]}]),
         )?,
         templates,
+        skills,
         store: Mutex::default(),
         regions: Default::default(),
         sdk: Mutex::default(),

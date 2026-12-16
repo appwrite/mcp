@@ -11,8 +11,6 @@ use tokio::{
     time::{Duration, sleep, timeout},
 };
 
-const VERSION: &str = "2026-07-28";
-
 fn port() -> u16 {
     TcpListener::bind("127.0.0.1:0")
         .unwrap()
@@ -30,11 +28,7 @@ struct Hosted {
 }
 
 impl Hosted {
-    async fn start(redis: Option<&str>) -> Self {
-        Self::start_with_docs(redis, true).await
-    }
-
-    async fn start_with_docs(redis: Option<&str>, docs: bool) -> Self {
+    async fn start(redis: Option<&str>, docs: bool, skills: bool) -> Self {
         let fixture = Fixture::new().await;
         let port = port();
         let base = format!("http://127.0.0.1:{port}");
@@ -62,6 +56,9 @@ impl Hosted {
             .env("SENTRY_ENVIRONMENT", "test");
         if docs {
             cmd.env("OPENAI_API_KEY", "fixture");
+        }
+        if skills {
+            cmd.env("MCP_SKILLS", "true");
         }
         if let Some(redis) = redis {
             events::configure(&mut cmd, redis);
@@ -133,7 +130,12 @@ impl Hosted {
 
     async fn rpc(&self, path: &str, token: &str, method: &str, mut params: V) -> Response {
         let mut req = self.post(path, token, method);
-        if let Some(name) = params["name"].as_str() {
+        let name_key = if method == "resources/read" {
+            "uri"
+        } else {
+            "name"
+        };
+        if let Some(name) = params[name_key].as_str() {
             req = req.header("mcp-name", name);
         }
         let caps = if params["name"] == "appwrite_show" {
@@ -141,11 +143,7 @@ impl Hosted {
         } else {
             json!({})
         };
-        params["_meta"] = json!({
-            "io.modelcontextprotocol/protocolVersion":VERSION,
-            "io.modelcontextprotocol/clientInfo":{"name":"fixture","version":"1"},
-            "io.modelcontextprotocol/clientCapabilities":caps
-        });
+        params["_meta"] = request_meta(caps);
         req.json(&json!({"id":1,"jsonrpc":"2.0","method":method,"params":params}))
             .send()
             .await
@@ -198,7 +196,7 @@ async fn result(response: Response) -> V {
 
 #[tokio::test]
 async fn oauth_docs_and_concurrent_project_isolation() {
-    let mut host = Hosted::start(None).await;
+    let mut host = Hosted::start(None, true, true).await;
     check_oauth(&host).await;
     host.stop().await;
 }
@@ -302,6 +300,7 @@ async fn check_oauth(host: &Hosted) {
     assert_eq!(legacy.status(), 200);
     assert_eq!(legacy.headers()["access-control-allow-origin"], "*");
     let initialized = result(legacy).await;
+    assert!(initialized["capabilities"]["extensions"][SKILLS].is_null());
     // It cannot say what it renders on a later request, so the views are offered.
     let listed = host
         .http
@@ -337,27 +336,34 @@ async fn check_oauth(host: &Hosted) {
     );
     let missing = "appwrite://operator/results/none";
     let reply: V = host
-        .post("", &host.token, "resources/read")
-        .header("mcp-name", missing)
-        .json(
-            &json!({"id":1,"jsonrpc":"2.0","method":"resources/read","params":{"uri":missing,
-            "_meta":{"io.modelcontextprotocol/protocolVersion":VERSION,
-                "io.modelcontextprotocol/clientInfo":{"name":"fixture","version":"1"},
-                "io.modelcontextprotocol/clientCapabilities":{}}}}),
-        )
-        .send()
+        .rpc("", &host.token, "resources/read", json!({"uri":missing}))
         .await
-        .unwrap()
         .json()
         .await
         .unwrap();
     assert_eq!(reply["error"]["code"], -32602, "{reply}");
     let discovery = host.check_discovery(true).await;
     assert_eq!(initialized["instructions"], discovery["instructions"]);
+    check_hosted_skill(host, &discovery).await;
     let docs = result(host.rpc("docs/mcp", "", "tools/list", json!({})).await).await;
     assert_eq!(docs["tools"].as_array().unwrap().len(), 1);
     assert_eq!(docs["tools"][0]["name"], "appwrite_search_docs");
     let public = result(host.rpc("docs/mcp", "", "server/discover", json!({})).await).await;
+    assert!(public["capabilities"]["extensions"][SKILLS].is_null());
+    for (method, params) in [
+        ("skills/list", json!({})),
+        ("skills/get", json!({"uri":SKILL_URI})),
+        ("resources/read", json!({"uri":SKILL_URI})),
+    ] {
+        assert_eq!(host.rpc("", "", method, params.clone()).await.status(), 401);
+        let reply: V = host
+            .rpc("docs/mcp", "", method, params)
+            .await
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(reply["error"]["code"], -32601, "{reply}");
+    }
     let guidance = public["instructions"].as_str().unwrap();
     assert!(guidance.contains("appwrite_search_docs"));
     assert!(!guidance.contains("appwrite_call"));
@@ -434,6 +440,39 @@ async fn check_oauth(host: &Hosted) {
         if r.url.path() == "/v1/metrics" {
             assert!(!r.body.windows(16).any(|w| w == b"storage_teleport"));
         }
+    }
+}
+
+async fn check_hosted_skill(host: &Hosted, discovery: &V) {
+    let list = result(host.rpc("", &host.token, "skills/list", json!({})).await).await;
+    // Clients can use the listed manifest directly, without calling skills/get first.
+    let uri = &list["skills"][0]["uri"];
+    let read = result(
+        host.rpc("mcp", &host.token, "resources/read", json!({"uri":uri}))
+            .await,
+    )
+    .await;
+    let get = result(
+        host.rpc("mcp", &host.token, "skills/get", json!({"uri":uri}))
+            .await,
+    )
+    .await;
+    check_skill(discovery, &list, &get, &read);
+    for (method, params) in [
+        ("skills/list", json!({"cursor":"unknown"})),
+        ("skills/get", json!({"uri":"skill://other/SKILL.md"})),
+        (
+            "resources/read",
+            json!({"uri":"skill://tablesdb-schema/other.md"}),
+        ),
+    ] {
+        let reply: V = host
+            .rpc("", &host.token, method, params)
+            .await
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(reply["error"]["code"], -32602, "{reply}");
     }
 }
 
@@ -544,15 +583,25 @@ async fn check_previews(host: &Hosted) {
 
 #[tokio::test]
 async fn scoped_context_analytics_and_thumbnails() {
-    let mut host = Hosted::start(None).await;
+    let mut host = Hosted::start(None, true, false).await;
+    let discovery = host.check_discovery(true).await;
+    assert!(discovery["capabilities"]["extensions"][SKILLS].is_null());
+    let reply: V = host
+        .rpc("", &host.token, "skills/list", json!({}))
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(reply["error"]["code"], -32601, "{reply}");
     context_and_views(&host).await;
     host.stop().await;
 }
 
 #[tokio::test]
 async fn focused_project_fallback_and_hosted_error_reporting() {
-    let mut host = Hosted::start_with_docs(None, false).await;
-    host.check_discovery(false).await;
+    let mut host = Hosted::start(None, false, true).await;
+    let discovery = host.check_discovery(false).await;
+    check_hosted_skill(&host, &discovery).await;
     // Without sealing keys the server starts and offers no Events.
     let events: V = host
         .rpc("", &host.token, "events/list", json!({}))
