@@ -9,10 +9,16 @@ pub struct Embedded {
 }
 
 pub fn load() -> Result<Vec<Embedded>, Box<dyn std::error::Error>> {
-    Ok(vec![embed(
-        "skill://tablesdb-schema/SKILL.md",
-        include_str!("mcp_server_appwrite/assets/skills/tablesdb-schema/SKILL.md"),
-    )?])
+    Ok(vec![
+        embed(
+            "skill://tablesdb-schema/SKILL.md",
+            include_str!("mcp_server_appwrite/assets/skills/tablesdb-schema/SKILL.md"),
+        )?,
+        embed(
+            "skill://create-site/SKILL.md",
+            include_str!("mcp_server_appwrite/assets/skills/create-site/SKILL.md"),
+        )?,
+    ])
 }
 
 fn embed(uri: &str, markdown: &'static str) -> Result<Embedded, Box<dyn std::error::Error>> {

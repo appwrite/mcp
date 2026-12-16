@@ -93,3 +93,18 @@ context, calling project methods or opening a view.
   [API-key stdio](self-hosted.md) uses the project-key subset. Run the
   [catalog check](catalog.md) to see the method totals for both transports
   in your checkout.
+
+### Web Analytics for new Sites
+
+`sites_create` accepts an optional `analytics` boolean inside `arguments`. Offer Web Analytics when creating a Site. Tracked production pageviews and events count toward [Analytics usage](https://appwrite.io/docs/products/analytics/limits). Preview deployments are excluded.
+
+| Choice | What MCP does |
+| --- | --- |
+| `true` for Console defaults or an explicit opt-in | Creates the Site and enables Analytics with the returned Site ID. Enabling also requires `analytics.write`. |
+| `false` | Creates the Site and skips Analytics setup. |
+| Omitted on a client supporting MCP form elicitation with protocol 2026-07-28 or later | Offers a checked Analytics box before creation. Uncheck it to create without Analytics. Cancel to stop creation. |
+| Omitted on other clients | Creates the Site as before. Ask in chat first if the user hasn't chosen. |
+
+Both writes use the same project, environment and audit reason. Appwrite [links the property and adds the tracker](https://appwrite.io/docs/products/analytics/properties). The separate `enabled` argument controls access to the Site.
+
+If Analytics fails, the result contains the created Site and a warning. A plan limit or missing scope leaves the Site intact. After an uncertain update MCP checks `sites_get` once. If that check also fails, the Site data describes creation and the current Analytics status is unknown. Never retry `sites_create` to fix Analytics. For an existing Site, use `sites_update_analytics` with the user's approval.

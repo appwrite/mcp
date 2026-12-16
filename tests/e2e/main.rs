@@ -18,65 +18,104 @@ fn request_meta(capabilities: V) -> V {
     })
 }
 
-fn check_skill(discovery: &V, list: &V, get: &V, read: &V) {
+async fn check_skills(discovery: &V, mut rpc: impl AsyncFnMut(&'static str, V) -> V) {
     let caps = &discovery["capabilities"];
     assert!(caps["resources"].is_object());
     assert!(caps["extensions"]["io.modelcontextprotocol/ui"].is_object());
     assert_eq!(caps["extensions"][SKILLS], json!({}));
-    for reply in [list, get, read] {
-        assert_eq!(reply["resultType"], "complete");
-        assert_eq!(reply["ttlMs"], 300_000);
-        assert_eq!(reply["cacheScope"], "private");
-        assert_eq!(
-            reply["_meta"]["io.modelcontextprotocol/serverInfo"],
-            discovery["_meta"]["io.modelcontextprotocol/serverInfo"]
-        );
-    }
 
-    let skill = &get["skill"];
-    assert_eq!(list["skills"], json!([skill]));
+    let expected = [
+        (
+            "tablesdb-schema",
+            include_str!("../../src/mcp_server_appwrite/assets/skills/tablesdb-schema/SKILL.md"),
+        ),
+        (
+            "create-site",
+            include_str!("../../src/mcp_server_appwrite/assets/skills/create-site/SKILL.md"),
+        ),
+    ];
+    let list = rpc("skills/list", json!({})).await;
     assert!(list.get("nextCursor").is_none());
-    assert_eq!(skill["uri"], SKILL_URI);
-    assert_eq!(skill["frontmatter"]["name"], "tablesdb-schema");
-    let markdown =
-        include_str!("../../src/mcp_server_appwrite/assets/skills/tablesdb-schema/SKILL.md");
-    let description = skill["frontmatter"]["description"].as_str().unwrap();
-    assert!(!description.is_empty());
-    assert!(
-        markdown
-            .lines()
-            .any(|line| line == format!("description: {description}"))
-    );
-    assert_eq!(
-        read["contents"],
-        json!([{
-            "uri":SKILL_URI, "mimeType":"text/markdown", "text":markdown
-        }])
-    );
-    assert_eq!(
-        skill["resources"],
-        json!([{
-            "uri":SKILL_URI, "size":markdown.len(),
-            "digest":rmcp::model::sha256_digest(markdown.as_bytes())
-        }])
-    );
-}
+    let skills = list["skills"].as_array().unwrap();
+    assert_eq!(skills.len(), expected.len());
 
-// Follow the skill's exact-name lookup on each transport's own catalog.
-async fn check_skill_operations(read: &V, mut search: impl AsyncFnMut(V) -> V) {
-    let markdown = read["contents"][0]["text"].as_str().unwrap();
-    let operations = regex::Regex::new(r"\btables_db_\w+\b").unwrap();
-    for operation in operations.find_iter(markdown) {
-        let name = operation.as_str();
-        let result = search(json!({
-            "query": name, "service_hints": ["tables_db"], "limit": 1, "include_mutating": true
-        }))
-        .await;
+    let catalog = rpc(
+        "resources/read",
+        json!({"uri":"appwrite://operator/catalog"}),
+    )
+    .await;
+    let entries: Vec<V> =
+        serde_json::from_str(catalog["contents"][0]["text"].as_str().unwrap()).unwrap();
+    let create = entries
+        .iter()
+        .find(|entry| entry["tool_name"] == "sites_create")
+        .unwrap();
+    assert_eq!(create["parameters"]["analytics"], "boolean");
+    assert!(
+        !create["required"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|key| key == "analytics")
+    );
+
+    let operations = regex::Regex::new(r"\b(tables_db|sites)_\w+\b").unwrap();
+    for (name, markdown) in expected {
+        let skill = skills
+            .iter()
+            .find(|s| s["frontmatter"]["name"] == name)
+            .unwrap();
+        let uri = &skill["uri"];
+        assert_eq!(uri, &format!("skill://{name}/SKILL.md"));
+        // A client can read the resource straight from the listed manifest.
+        let read = rpc("resources/read", json!({"uri":uri})).await;
+        let get = rpc("skills/get", json!({"uri":uri})).await;
+        assert_eq!(&get["skill"], skill);
+        for reply in [&list, &get, &read] {
+            assert_eq!(reply["resultType"], "complete");
+            assert_eq!(reply["ttlMs"], 300_000);
+            assert_eq!(reply["cacheScope"], "private");
+            assert_eq!(
+                reply["_meta"]["io.modelcontextprotocol/serverInfo"],
+                discovery["_meta"]["io.modelcontextprotocol/serverInfo"]
+            );
+        }
+        let description = skill["frontmatter"]["description"].as_str().unwrap();
+        assert!(!description.is_empty());
         assert!(
-            text(&result).contains(&format!("tool={name} ")),
-            "skill operation {name} did not resolve: {}",
-            text(&result)
+            markdown
+                .lines()
+                .any(|line| line == format!("description: {description}"))
         );
+        assert_eq!(
+            read["contents"],
+            json!([{"uri":uri, "mimeType":"text/markdown", "text":markdown}])
+        );
+        assert_eq!(
+            skill["resources"],
+            json!([{
+                "uri":uri, "size":markdown.len(),
+                "digest":rmcp::model::sha256_digest(markdown.as_bytes())
+            }])
+        );
+
+        // Resolve every operation in the skill against this transport's catalog.
+        for operation in operations.captures_iter(markdown) {
+            let name = &operation[0];
+            let result = rpc("tools/call", json!({
+                "name":"appwrite_search_tools", "arguments":{
+                    "query":name, "service_hints":[&operation[1]], "limit":1, "include_mutating":true
+                }
+            })).await;
+            assert!(
+                text(&result).contains(&format!("tool={name} ")),
+                "skill operation {name} did not resolve: {}",
+                text(&result)
+            );
+            if name == "sites_create" {
+                assert!(text(&result).contains("analytics (boolean, optional)"));
+            }
+        }
     }
 }
 

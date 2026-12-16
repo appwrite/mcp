@@ -71,6 +71,13 @@ impl Fixture {
             "/v1/teams" => ok(json!({"total":25,"teams":teams})),
             "/v1/storage/buckets" => ok(json!({"total":0,"buckets":[]})),
             "/v1/users" => ok(json!({"total":0,"users":[]})),
+            "/v1/sites" if r.method == "POST" => ResponseTemplate::new(201).set_body_json(
+                json!({"$id":"generated","adapter":"","fallbackFile":"","analyticsEnabled":false}),
+            ),
+            "/v1/sites/generated/analytics" if r.method == "PATCH" => ok(json!({
+                "$id":"generated","adapter":"","fallbackFile":"","analyticsEnabled":true,
+                "analyticsPropertyId":"property"
+            })),
             p if p.starts_with("/v1/webhooks") => webhooks(r, &mut stored.lock().unwrap()),
             p if p.starts_with("/v1/analytics/properties/") => analytics(r),
             p if p.starts_with("/v1/storage/buckets/album") => files(p),

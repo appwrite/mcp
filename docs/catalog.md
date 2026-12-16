@@ -6,6 +6,20 @@ recomputes the HTTP and stdio bindings and response codecs, and compares them
 byte for byte with the committed files. It also checks the server instructions.
 No Appwrite credentials are needed.
 
+## Reading the catalog
+
+Each transport has a `routes` array with the schema, policy and SDK binding for
+each operation. The `body` lines appear under the search result header. The
+`catalog` array is the summary returned by `appwrite://operator/catalog`.
+To inspect both entries for one operation, run
+
+```sh
+jq '.http | (.routes[] | select(.name == "sites_create")), (.catalog[] | select(.tool_name == "sites_create"))' generated/catalog.json
+```
+
+Replace `.http` with `.stdio` to check the project-key catalog. The server
+joins the search and instruction lines and serializes the summary for clients.
+
 ## Editing server instructions
 
 Edit [instructions.json](../src/mcp_server_appwrite/assets/instructions.json),

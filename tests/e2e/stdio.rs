@@ -88,23 +88,13 @@ impl Session {
 
     async fn check_skill(&mut self) {
         let meta = request_meta(json!({}));
-        let params = json!({"_meta":meta});
-        let discovery = self.request("server/discover", params.clone()).await;
+        let discovery = self.request("server/discover", json!({"_meta":meta})).await;
         if !self.instructions.is_empty() {
             assert_eq!(discovery["instructions"], self.instructions);
         }
-        let list = self.request("skills/list", params.clone()).await;
-        let mut target = params;
-        target["uri"] = json!(SKILL_URI);
-        let get = self.request("skills/get", target.clone()).await;
-        let read = self.request("resources/read", target).await;
-        check_skill(&discovery, &list, &get, &read);
-        check_skill_operations(&read, async |args| {
-            self.request(
-                "tools/call",
-                json!({"_meta":meta,"name":"appwrite_search_tools","arguments":args}),
-            )
-            .await
+        check_skills(&discovery, async |method, mut params: V| {
+            params["_meta"] = meta.clone();
+            self.request(method, params).await
         })
         .await;
     }
@@ -529,6 +519,7 @@ async fn argument_aliases_integer_precision_and_archive_types() {
     legacy["io.modelcontextprotocol/protocolVersion"] = json!("2025-11-25");
     session.check_no_skill(json!({"_meta":legacy})).await;
     session.check_skill().await;
+    sites::check(&api, &mut session).await;
     let mut deletion = json!({
         "_meta":request_meta(json!({"elicitation":{"form":{}}})),
         "name":"appwrite_call_write_tool",
@@ -622,6 +613,8 @@ async fn argument_aliases_integer_precision_and_archive_types() {
         assert_eq!(request.headers["x-appwrite-environment"], "qa");
     }
 }
+
+mod sites;
 
 #[path = "../integration/storage.rs"]
 mod storage;

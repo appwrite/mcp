@@ -5,6 +5,8 @@ use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use reqwest::{Method, RequestBuilder};
 use std::collections::HashMap;
 
+mod sites;
+
 // Region routing is global per project. No token, project document or authorization
 // decision is cached. Appwrite still checks the caller on every data request.
 type RegionSlot = Arc<Mutex<Option<(std::time::Instant, String)>>>;
@@ -339,19 +341,32 @@ pub async fn json_response(r: RequestBuilder) -> Response {
         .map_err(|_| "Invalid Appwrite response".into())
 }
 
-pub fn approval(ctx: &Ctx, params: &V, message: String) -> Result<Option<V>, String> {
+fn supports_form(ctx: &Ctx) -> bool {
     let caps = ctx
         .client_capabilities()
         .map(|c| json!(c))
         .unwrap_or_default();
     let el = &caps["elicitation"];
-    if !modern(ctx) || !el.is_object() || (el.get("form").is_none() && el.get("url").is_some()) {
+    modern(ctx) && el.is_object() && (el.get("form").is_some() || el.get("url").is_none())
+}
+
+fn confirmation_form(message: String, schema: V) -> V {
+    json!({
+        "resultType":"input_required",
+        "inputRequests":{"confirm":{"method":"elicitation/create","params":{
+            "mode":"form","message":message,"requestedSchema":schema
+        }}}
+    })
+}
+
+pub fn approval(ctx: &Ctx, params: &V, message: String) -> Result<Option<V>, String> {
+    if !supports_form(ctx) {
         return Ok(None);
     }
-    match string(&params["inputResponses"]["confirm"]["action"]){
-        "accept"=>Ok(None),
-        ""=>Ok(Some(json!({"resultType":"input_required","inputRequests":{"confirm":{"method":"elicitation/create","params":{"mode":"form","message":message,"requestedSchema":{"type":"object","properties":{}}}}}}))),
-        _=>Err("The user did not approve this change, so it was not made. Do not retry it unless they ask again.".into())
+    match string(&params["inputResponses"]["confirm"]["action"]) {
+        "accept" => Ok(None),
+        "" => Ok(Some(confirmation_form(message, json!({"type":"object","properties":{}})))),
+        _ => Err("The user did not approve this change, so it was not made. Do not retry it unless they ask again.".into())
     }
 }
 fn approval_message(r: &Route, a: &V, raw: &V, why: Option<&str>) -> String {
@@ -762,7 +777,7 @@ impl State {
                 }
             }
         }
-        let values = prepare(r, &raw)?;
+        let mut values = prepare(r, &raw)?;
         if write && r.approval {
             let msg = approval_message(r, a, &values, why);
             if let Some(form) = approval(ctx, params, msg).map_err(OperatorError::Confirmation)? {
@@ -771,6 +786,11 @@ impl State {
         }
         let account = account.ok_or(NO_PROJECT)?;
         let acc = account.target(self, project, org, environment).await?;
+        if name == "sites_create"
+            && let Some(form) = sites::choose_analytics(&acc, &mut values, ctx, params)?
+        {
+            return Ok(Execution::Protocol(form));
+        }
         let request = BoundRequest::new(r, &acc, &values)?;
         if matches!(r.transport, Transport::CallBytes) {
             let response = match checked_send(request.download(&acc, self)).await {
@@ -782,8 +802,34 @@ impl State {
                 .await?;
             return Ok(Execution::Protocol(result));
         }
-        let payload = self.send_sdk(&acc, r, request, why).await?;
-        Ok(self.present(r, call, a, &values, payload).await)
+        let mut payload = self.send_sdk(&acc, r, request, why).await?;
+        let mut warning = None;
+        if name == "sites_create"
+            && values["analytics"] == true
+            && payload["analyticsEnabled"] != true
+        {
+            let requested_id = string(&values["site_id"]);
+            let created_id = string(&payload["$id"]);
+            match self
+                .enable_site_analytics(&acc, requested_id, created_id, why)
+                .await
+            {
+                Ok(updated) => payload = updated,
+                Err(message) => {
+                    warning = Some(format!(
+                        "Site created. {message} Do not retry sites_create."
+                    ))
+                }
+            }
+        }
+        let mut result = self.present(r, call, a, &values, payload).await;
+        if let Some(message) = warning
+            && let Execution::Protocol(reply) = &mut result
+            && let Some(content) = reply["content"].as_array_mut()
+        {
+            content.push(text(message));
+        }
+        Ok(result)
     }
 
     async fn send_sdk(
