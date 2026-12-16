@@ -27,7 +27,7 @@ base64 = {version="0.22"}
 uuid = {version="1",features=["v4"]}
 regex = {version="1"}
 jsonwebtoken = {version="9"}
-zip = {version="4",default-features=false,features=["deflate"]}
+zip = {version="9",default-features=false,features=["deflate"]}
 percent-encoding = {version="2"}
 rmcp = { version = "=3.13.0", default-features = false, features = ["server", "transport-io", "transport-streamable-http-server"] }
 tokio = { version = "1", features = ["rt-multi-thread","macros","sync","fs","signal","time"] }
