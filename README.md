@@ -338,6 +338,16 @@ A browser window opens to authenticate on first connect.
 
 </details>
 
+## TablesDB schema skill
+
+Clients that support [MCP Skills](https://modelcontextprotocol.io/extensions/skills/overview) can discover [`tablesdb-schema`](src/mcp_server_appwrite/assets/skills/tablesdb-schema/SKILL.md) on authenticated HTTP and local stdio connections, including Zero. The client loads the instructions on demand. Existing tools, permissions and write confirmations stay the same.
+
+Try asking “In Shop staging, check if we need an index for orders by customer. Show me the plan first.” With a server named `appwrite`, you can also use `/appwrite:tablesdb-schema` in clients that support slash commands.
+
+- In [Claude Code](https://code.claude.com/docs/en/mcp#use-skills-from-mcp-servers), check `/mcp` → **appwrite** → **View skills** in an eligible interactive session. Team and Enterprise accounts require admin enablement.
+- In [VS Code](https://code.visualstudio.com/docs/agent-customization/agent-skills#_use-skills-from-an-mcp-server), use the Copilot harness with `chat.agentHost.mcpSkills.enabled` enabled.
+- In [OpenCode](https://opencode.ai/docs/skills/#mcp-skills) 2.5.1, enable `experimental.mcp_skills` and look for `appwrite:tablesdb-schema`.
+
 ## Reasons and environments
 
 Every write the agent makes carries a short `reason` (why it made the change).

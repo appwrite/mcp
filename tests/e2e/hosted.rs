@@ -28,7 +28,11 @@ struct Hosted {
 }
 
 impl Hosted {
-    async fn start(redis: Option<&str>, docs: bool, skills: bool) -> Self {
+    async fn start(redis: Option<&str>) -> Self {
+        Self::start_with_docs(redis, true).await
+    }
+
+    async fn start_with_docs(redis: Option<&str>, docs: bool) -> Self {
         let fixture = Fixture::new().await;
         let port = port();
         let base = format!("http://127.0.0.1:{port}");
@@ -56,9 +60,6 @@ impl Hosted {
             .env("SENTRY_ENVIRONMENT", "test");
         if docs {
             cmd.env("OPENAI_API_KEY", "fixture");
-        }
-        if skills {
-            cmd.env("MCP_SKILLS", "true");
         }
         if let Some(redis) = redis {
             events::configure(&mut cmd, redis);
@@ -196,7 +197,7 @@ async fn result(response: Response) -> V {
 
 #[tokio::test]
 async fn oauth_docs_and_concurrent_project_isolation() {
-    let mut host = Hosted::start(None, true, true).await;
+    let mut host = Hosted::start(None).await;
     check_oauth(&host).await;
     host.stop().await;
 }
@@ -583,23 +584,14 @@ async fn check_previews(host: &Hosted) {
 
 #[tokio::test]
 async fn scoped_context_analytics_and_thumbnails() {
-    let mut host = Hosted::start(None, true, false).await;
-    let discovery = host.check_discovery(true).await;
-    assert!(discovery["capabilities"]["extensions"][SKILLS].is_null());
-    let reply: V = host
-        .rpc("", &host.token, "skills/list", json!({}))
-        .await
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(reply["error"]["code"], -32601, "{reply}");
+    let mut host = Hosted::start(None).await;
     context_and_views(&host).await;
     host.stop().await;
 }
 
 #[tokio::test]
 async fn focused_project_fallback_and_hosted_error_reporting() {
-    let mut host = Hosted::start(None, false, true).await;
+    let mut host = Hosted::start_with_docs(None, false).await;
     let discovery = host.check_discovery(false).await;
     check_hosted_skill(&host, &discovery).await;
     // Without sealing keys the server starts and offers no Events.

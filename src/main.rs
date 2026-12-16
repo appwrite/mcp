@@ -434,9 +434,6 @@ struct Args {
     port: u16,
     #[arg(long, env = "MCP_CONSOLE_URL", default_value = "")]
     console_url: String,
-    /// Serve the experimental TablesDB schema skill to compatible MCP clients.
-    #[arg(long, env = "MCP_SKILLS")]
-    skills: bool,
 }
 #[tokio::main(worker_threads = 4)]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -478,18 +475,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let resources = mode["resources"].take();
     let templates = serde_json::from_value(json!({"resourceTemplates":mode["templates"].take()}))?;
-    let mut capabilities: ServerCapabilities = serde_json::from_value(json!({
+    let capabilities: ServerCapabilities = serde_json::from_value(json!({
         "resources": {"subscribe": false, "listChanged": false},
         "tools": {"listChanged": false},
-        "extensions": {"io.modelcontextprotocol/ui": {"mimeTypes": ["text/html;profile=mcp-app"]}}
+        "extensions": {
+            "io.modelcontextprotocol/ui": {"mimeTypes": ["text/html;profile=mcp-app"]},
+            (SKILLS_EXTENSION_ID): {}
+        }
     }))?;
-    let skills = if args.skills { skills::load()? } else { vec![] };
-    if !skills.is_empty() {
-        capabilities
-            .extensions
-            .get_or_insert_default()
-            .insert(SKILLS_EXTENSION_ID.into(), Default::default());
-    }
     let info = ServerConfig::new(capabilities)
         .with_server_info(serde_json::from_value(data["info"].take())?)
         .with_instructions(instructions);
@@ -501,7 +494,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             json!([{"resources":resources[0]},{"resources":resources[1]}]),
         )?,
         templates,
-        skills,
+        skills: skills::load()?,
         store: Mutex::default(),
         regions: Default::default(),
         sdk: Mutex::default(),

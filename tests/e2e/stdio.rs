@@ -317,8 +317,7 @@ async fn zero_expiry_claim_and_confirmed_removal() {
     let mut empty = Session::start(server(&endpoint)).await;
     let tools = empty.request("tools/list", json!({})).await;
     check_instructions(&empty.instructions, &tools, false);
-    let params = json!({"_meta":request_meta(json!({}))});
-    empty.check_no_skill(params.clone()).await;
+    empty.check_no_skill(json!({})).await;
     let (setup, _) = empty
         .instructions
         .split_once("appwrite_get_context")
@@ -336,13 +335,13 @@ async fn zero_expiry_claim_and_confirmed_removal() {
     empty.finish().await;
 
     // Modern stdio starts with discovery. Loading the skill needs no Zero project.
-    let mut cmd = server(&endpoint);
-    cmd.arg("--skills");
-    let mut pilot = Session::spawn(cmd);
-    pilot.check_skill().await;
-    let enabled = pilot.request("tools/list", params).await;
-    assert_eq!(enabled["tools"], tools["tools"]);
-    pilot.finish().await;
+    let mut modern = Session::spawn(server(&endpoint));
+    modern.check_skill().await;
+    let listed = modern
+        .request("tools/list", json!({"_meta":request_meta(json!({}))}))
+        .await;
+    assert_eq!(listed["tools"], tools["tools"]);
+    modern.finish().await;
     assert!(api.received_requests().await.unwrap().is_empty());
 
     // The longest combination includes docs search and all deprecated flags.
@@ -514,8 +513,7 @@ async fn argument_aliases_integer_precision_and_archive_types() {
         .env("APPWRITE_API_KEY", "fixture")
         .env("OPENAI_API_KEY", "fixture")
         .env("OPENAI_BASE_URL", api.uri())
-        .env("APPWRITE_ENVIRONMENT_ID", "qa")
-        .arg("--skills");
+        .env("APPWRITE_ENVIRONMENT_ID", "qa");
     let mut session = Session::start(cmd).await;
     session.check_no_skill(json!({})).await;
     let mut legacy = request_meta(json!({}));
