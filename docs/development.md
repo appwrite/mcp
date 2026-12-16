@@ -62,7 +62,9 @@ APPWRITE_API_KEY=<YOUR_API_KEY> \
 
 With an OTLP endpoint configured, the HTTP server exports `mcp.skills.served`
 (`mcp_skills_served_total` in Prometheus). Each successful response counts once.
-The `client_id` label uses the same client names as tool calls.
+The `client_id` label uses the same client allowlist as tool calls. A recognized
+MCP client name takes priority. If it is missing or unrecognized, skill metrics
+use a recognized HTTP User-Agent. Raw names and headers stay out of the labels.
 
 | `operation` | What counts | `skill_name` |
 | --- | --- | --- |

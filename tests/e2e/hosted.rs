@@ -458,6 +458,7 @@ async fn check_oauth(host: &Hosted) {
                 "storage_teleport",
                 "unregistered-skill",
                 "private-profile",
+                "private-agent",
                 "skill://",
             ] {
                 assert!(
@@ -497,13 +498,30 @@ async fn check_hosted_skill(host: &Hosted, discovery: &V) {
 }
 
 async fn check_skill_metrics(host: &Hosted) {
-    // Read again without a manifest request, then read from another client.
+    // A repeat read counts again, even without another manifest request.
     let read = json!({"uri":SKILL_URI});
     result(host.rpc("mcp", &host.token, "resources/read", read).await).await;
+
+    // The SDK name is generic, but the HTTP client is recognizable.
+    let agent = "Claude-User/1.0 private-agent";
+    let response = host
+        .post("mcp", &host.token, "skills/list")
+        .header("user-agent", agent)
+        .json(&json!({
+            "id": 1, "jsonrpc": "2.0", "method": "skills/list",
+            "params": {"_meta": request_meta(json!({}))}
+        }))
+        .send()
+        .await
+        .unwrap();
+    result(response).await;
+
+    // A recognized MCP name takes priority over that same HTTP client.
     let mut meta = request_meta(json!({}));
     meta["io.modelcontextprotocol/clientInfo"]["name"] = json!("claude-code/private-profile");
     let response = host
         .post("mcp", &host.token, "resources/read")
+        .header("user-agent", agent)
         .header("mcp-name", SKILL_URI)
         .json(&json!({
             "id": 1, "jsonrpc": "2.0", "method": "resources/read",
@@ -518,8 +536,8 @@ async fn check_skill_metrics(host: &Hosted) {
         .check_metrics(&["mcp.skills.served", "claude-code"], &host.token)
         .await;
     let messages = host.fixture.counter("mcp.messages.received").await;
-    for (method, success) in [("skills/list", 1), ("skills/get", 2)] {
-        for (outcome, count) in [("success", success), ("error", 1)] {
+    for method in ["skills/list", "skills/get"] {
+        for (outcome, count) in [("success", 2), ("error", 1)] {
             let total = messages
                 .iter()
                 .filter(|(labels, _)| labels["msg_type"] == method && labels["outcome"] == outcome)
@@ -533,6 +551,7 @@ async fn check_skill_metrics(host: &Hosted) {
     // Only successful responses contribute. Listing two skills counts once.
     let expected = [
         (json!({"client_id":"other","operation":"list"}), 1),
+        (json!({"client_id":"claude-ai","operation":"list"}), 1),
         (
             json!({"client_id":"other","operation":"get","skill_name":"tablesdb-schema"}),
             1,
