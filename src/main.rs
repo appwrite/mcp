@@ -322,6 +322,7 @@ impl ServerHandler for Server {
                 .with_ttl_ms(skills::TTL_MS)
                 .with_cache_scope(CacheScope::Private);
         result.meta = Some(self.server_meta());
+        telemetry::skill_served(&ctx, "list", None);
         Ok(result)
     }
     async fn get_skill(
@@ -337,6 +338,7 @@ impl ServerHandler for Server {
             .iter()
             .find(|s| s.manifest.uri == p.uri)
             .ok_or_else(|| ErrorData::invalid_params("Unknown skill URI", None))?;
+        telemetry::skill_served(&ctx, "get", Some(skill));
         Ok(GetSkillResult::new(skill.manifest.clone())
             .with_ttl_ms(skills::TTL_MS)
             .with_cache_scope(CacheScope::Private)
@@ -389,6 +391,7 @@ impl ServerHandler for Server {
                 .with_ttl_ms(skills::TTL_MS)
                 .with_cache_scope(CacheScope::Private);
             result.meta = Some(self.server_meta());
+            telemetry::skill_served(&ctx, "read", Some(skill));
             return Ok(result.into());
         }
         let data = if uri == "ui://appwrite/view" || uri == self.0.view {

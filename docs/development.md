@@ -58,6 +58,23 @@ APPWRITE_API_KEY=<YOUR_API_KEY> \
   cargo run --locked --release
 ```
 
+## Hosted skill metrics
+
+With an OTLP endpoint configured, the HTTP server exports `mcp.skills.served`
+(`mcp_skills_served_total` in Prometheus). Each successful response counts once.
+The `client_id` label uses the same client names as tool calls.
+
+| `operation` | What counts | `skill_name` |
+| --- | --- | --- |
+| `list` | One `skills/list` response, regardless of how many skills it contains | Omitted |
+| `get` | One manifest returned by `skills/get` | Bundled skill name |
+| `read` | One `SKILL.md` file returned by `resources/read` | Bundled skill name |
+
+Clients can read a skill directly from the list, prefetch files or reuse a cached
+copy. Only the client can tell whether it activated a skill. For requests that
+failed, check `mcp.messages.received` by `msg_type` and `outcome`. The
+`resources/read` message count includes other resources too. Stdio emits no metrics.
+
 ## Testing
 
 Run the same checks as CI from the repository root.

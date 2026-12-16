@@ -145,6 +145,7 @@ fn setup(version: String) -> bool {
     for (name, unit) in [
         ("handshake", "{handshake}"),
         ("messages.received", "{message}"),
+        ("skills.served", "{response}"),
         ("jsonrpc.errors", "{error}"),
         ("tool.calls", "{call}"),
         ("tool.errors", "{error}"),
@@ -406,9 +407,11 @@ pub fn rejected() {
         );
     }
 }
-const METHODS: [&str; 13] = [
+const METHODS: [&str; 15] = [
     "tools/list",
     "tools/call",
+    "skills/list",
+    "skills/get",
     "resources/read",
     "resources/list",
     "resources/templates/list",
@@ -532,6 +535,28 @@ pub async fn message(mut req: Request, next: Next) -> HttpResponse {
     );
     resp
 }
+fn client_id(ctx: &Ctx) -> K {
+    let label = ctx
+        .client_info()
+        .map(|c| client(&c.name))
+        .unwrap_or("unknown");
+    K::new("client_id", label)
+}
+
+// Hosts can prefetch and cache SKILL.md. A read only measures delivery.
+pub fn skill_served(ctx: &Ctx, operation: &'static str, skill: Option<&skills::Embedded>) {
+    if let Some(m) = METRICS.get() {
+        let mut labels = vec![client_id(ctx), K::new("operation", operation)];
+        if let Some(skill) = skill {
+            labels.push(K::new(
+                "skill_name",
+                skill.manifest.frontmatter.name.clone(),
+            ));
+        }
+        m.counters["skills.served"].add(1, &labels);
+    }
+}
+
 pub struct Tool {
     name: K,
     client: K,
@@ -543,10 +568,6 @@ pub struct Tool {
 impl Tool {
     pub fn start(state: &State, ctx: &Ctx, name: &str, a: &V) -> Option<Self> {
         let m = METRICS.get()?;
-        let label = ctx
-            .client_info()
-            .map(|c| client(&c.name))
-            .unwrap_or("unknown");
         let known = state.tools[1]
             .tools
             .iter()
@@ -562,7 +583,7 @@ impl Tool {
         Some(Self {
             name,
             metrics: m,
-            client: K::new("client_id", label),
+            client: client_id(ctx),
             catalog: K::new("catalog_tool", tool.to_owned()),
             input: a.to_string().chars().count(),
             start: Instant::now(),

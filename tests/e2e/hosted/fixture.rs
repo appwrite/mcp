@@ -125,6 +125,51 @@ impl Fixture {
         self.api.received_requests().await.unwrap()
     }
 
+    // OTLP exports cumulative sums. Take one snapshot instead of adding successive exports.
+    pub async fn counter(&self, name: &str) -> Vec<(V, i64)> {
+        use opentelemetry_proto::tonic::{
+            collector::metrics::v1::ExportMetricsServiceRequest,
+            common::v1::any_value::Value::StringValue,
+            metrics::v1::{metric::Data::Sum, number_data_point::Value::AsInt},
+        };
+        use prost::Message;
+
+        let packets = self.requests().await;
+        let last = packets
+            .iter()
+            .rev()
+            .find(|r| r.url.path() == "/v1/metrics")
+            .unwrap();
+        let export = ExportMetricsServiceRequest::decode(last.body.as_slice()).unwrap();
+        let metric = export
+            .resource_metrics
+            .into_iter()
+            .flat_map(|resource| resource.scope_metrics)
+            .flat_map(|scope| scope.metrics)
+            .find(|metric| metric.name == name)
+            .unwrap();
+        let Some(Sum(sum)) = metric.data else {
+            panic!("expected a counter for {name}")
+        };
+        assert!(sum.is_monotonic);
+        sum.data_points
+            .into_iter()
+            .map(|point| {
+                let Some(AsInt(count)) = point.value else {
+                    panic!("expected integer count")
+                };
+                let mut labels = json!({});
+                for attr in point.attributes {
+                    let Some(StringValue(value)) = attr.value.unwrap().value else {
+                        panic!("expected string label")
+                    };
+                    labels[attr.key] = json!(value);
+                }
+                (labels, count)
+            })
+            .collect()
+    }
+
     pub async fn check_metrics(&self, labels: &[&str], token: &str) {
         let mut missing = labels.to_vec();
         for _ in 0..50 {

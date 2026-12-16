@@ -431,6 +431,7 @@ async fn check_oauth(host: &Hosted) {
         assert!(!r.headers.contains_key("x-appwrite-key"));
     }
     assert_eq!(counts, [8, 8]);
+    check_skill_metrics(host).await;
     host.fixture
         .check_metrics(
             &[
@@ -450,10 +451,20 @@ async fn check_oauth(host: &Hosted) {
             &host.token,
         )
         .await;
-    // A name the caller invented must never become a label.
+    // Keep raw client names, resource URIs and invented names out of all exports.
     for r in host.fixture.requests().await {
         if r.url.path() == "/v1/metrics" {
-            assert!(!r.body.windows(16).any(|w| w == b"storage_teleport"));
+            for value in [
+                "storage_teleport",
+                "unregistered-skill",
+                "private-profile",
+                "skill://",
+            ] {
+                assert!(
+                    !r.body.windows(value.len()).any(|w| w == value.as_bytes()),
+                    "unexpected {value} in OTLP"
+                );
+            }
         }
     }
 }
@@ -466,7 +477,10 @@ async fn check_hosted_skill(host: &Hosted, discovery: &V) {
     .await;
     for (method, params) in [
         ("skills/list", json!({"cursor":"unknown"})),
-        ("skills/get", json!({"uri":"skill://other/SKILL.md"})),
+        (
+            "skills/get",
+            json!({"uri":"skill://unregistered-skill/SKILL.md"}),
+        ),
         (
             "resources/read",
             json!({"uri":"skill://tablesdb-schema/other.md"}),
@@ -479,6 +493,70 @@ async fn check_hosted_skill(host: &Hosted, discovery: &V) {
             .await
             .unwrap();
         assert_eq!(reply["error"]["code"], -32602, "{reply}");
+    }
+}
+
+async fn check_skill_metrics(host: &Hosted) {
+    // Read again without a manifest request, then read from another client.
+    let read = json!({"uri":SKILL_URI});
+    result(host.rpc("mcp", &host.token, "resources/read", read).await).await;
+    let mut meta = request_meta(json!({}));
+    meta["io.modelcontextprotocol/clientInfo"]["name"] = json!("claude-code/private-profile");
+    let response = host
+        .post("mcp", &host.token, "resources/read")
+        .header("mcp-name", SKILL_URI)
+        .json(&json!({
+            "id": 1, "jsonrpc": "2.0", "method": "resources/read",
+            "params": {"uri": SKILL_URI, "_meta": meta}
+        }))
+        .send()
+        .await
+        .unwrap();
+    result(response).await;
+
+    host.fixture
+        .check_metrics(&["mcp.skills.served", "claude-code"], &host.token)
+        .await;
+    let messages = host.fixture.counter("mcp.messages.received").await;
+    for (method, success) in [("skills/list", 1), ("skills/get", 2)] {
+        for (outcome, count) in [("success", success), ("error", 1)] {
+            let total = messages
+                .iter()
+                .filter(|(labels, _)| labels["msg_type"] == method && labels["outcome"] == outcome)
+                .map(|(_, n)| n)
+                .sum::<i64>();
+            assert_eq!(total, count, "{method} {outcome}");
+        }
+    }
+
+    let points = host.fixture.counter("mcp.skills.served").await;
+    // Only successful responses contribute. Listing two skills counts once.
+    let expected = [
+        (json!({"client_id":"other","operation":"list"}), 1),
+        (
+            json!({"client_id":"other","operation":"get","skill_name":"tablesdb-schema"}),
+            1,
+        ),
+        (
+            json!({"client_id":"other","operation":"get","skill_name":"create-site"}),
+            1,
+        ),
+        (
+            json!({"client_id":"other","operation":"read","skill_name":"tablesdb-schema"}),
+            2,
+        ),
+        (
+            json!({"client_id":"other","operation":"read","skill_name":"create-site"}),
+            1,
+        ),
+        (
+            json!({"client_id":"claude-code","operation":"read","skill_name":"tablesdb-schema"}),
+            1,
+        ),
+    ];
+    assert_eq!(points.len(), expected.len(), "{points:?}");
+    for point in expected {
+        assert!(points.contains(&point), "missing {point:?} in {points:?}");
     }
 }
 
