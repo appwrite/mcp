@@ -98,6 +98,13 @@ fn client(name: &str) -> &'static str {
         })
         .map_or("other", |x| x.1)
 }
+fn http_client(headers: &axum::http::HeaderMap) -> &'static str {
+    headers
+        .get("user-agent")
+        .and_then(|s| s.to_str().ok())
+        .map(client)
+        .unwrap_or("unknown")
+}
 pub async fn init(version: String) {
     if ![
         "OTEL_EXPORTER_OTLP_ENDPOINT",
@@ -441,12 +448,7 @@ pub async fn message(mut req: Request, next: Next) -> HttpResponse {
         return next.run(req).await;
     };
     let start = Instant::now();
-    let label = req
-        .headers()
-        .get("user-agent")
-        .and_then(|s| s.to_str().ok())
-        .map(client)
-        .unwrap_or("unknown");
+    let label = http_client(req.headers());
     let mut method = req
         .headers()
         .get("mcp-method")
@@ -535,18 +537,35 @@ pub async fn message(mut req: Request, next: Next) -> HttpResponse {
     );
     resp
 }
-fn client_id(ctx: &Ctx) -> K {
-    let label = ctx
-        .client_info()
+fn mcp_client(ctx: &Ctx) -> &'static str {
+    ctx.client_info()
         .map(|c| client(&c.name))
-        .unwrap_or("unknown");
-    K::new("client_id", label)
+        .unwrap_or("unknown")
+}
+
+// Some hosts identify only their SDK in clientInfo. Use a known HTTP alias in that case.
+fn skill_client(ctx: &Ctx) -> &'static str {
+    let name = mcp_client(ctx);
+    if !matches!(name, "unknown" | "other") {
+        return name;
+    }
+    match ctx
+        .extensions
+        .get::<axum::http::request::Parts>()
+        .map(|p| http_client(&p.headers))
+    {
+        None | Some("unknown" | "other") => name,
+        Some(agent) => agent,
+    }
 }
 
 // Hosts can prefetch and cache SKILL.md. A read only measures delivery.
 pub fn skill_served(ctx: &Ctx, operation: &'static str, skill: Option<&skills::Embedded>) {
     if let Some(m) = METRICS.get() {
-        let mut labels = vec![client_id(ctx), K::new("operation", operation)];
+        let mut labels = vec![
+            K::new("client_id", skill_client(ctx)),
+            K::new("operation", operation),
+        ];
         if let Some(skill) = skill {
             labels.push(K::new(
                 "skill_name",
@@ -583,7 +602,7 @@ impl Tool {
         Some(Self {
             name,
             metrics: m,
-            client: client_id(ctx),
+            client: K::new("client_id", mcp_client(ctx)),
             catalog: K::new("catalog_tool", tool.to_owned()),
             input: a.to_string().chars().count(),
             start: Instant::now(),
