@@ -93,8 +93,14 @@ jobs:
         env:
           TWINE_USERNAME: __token__
           TWINE_PASSWORD: ${{ secrets.PYPI_API_TOKEN }}
-        # Without --verbose twine hides the reason PyPI gives for a rejected upload.
-        run: twine upload --verbose dist/*
+        # A manual dispatch can resume a tag after PyPI accepted only some wheels.
+        shell: bash
+        run: |
+          flags=(--verbose)
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+            flags+=(--skip-existing)
+          fi
+          twine upload "${flags[@]}" dist/*
 
   publish-mcp-registry:
     name: Publish to MCP Registry
