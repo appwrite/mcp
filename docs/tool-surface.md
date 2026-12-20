@@ -87,6 +87,11 @@ context, calling project methods or opening a view.
 - **Target context** is included in search results as `context=console`,
   `context=organization`, or `context=project`. Hosted calls enforce the required
   top-level `organization_id` or `project_id` before making a request.
+  Organization-scoped tools, organization and project management under
+  `/organizations` and `/projects`, and OAuth project and organization discovery
+  use the console project. They ignore an active top-level `project_id` and
+  reject `environment_id`. To identify a project resource, pass its ID in
+  `arguments.project_id`, for example with `projects_list_addons`.
 - **Access** is still gated per-route by the scopes granted to the OAuth token.
 - **Catalog selection** depends on the transport. Hosted OAuth includes
   console methods such as creating projects and managing domains.
