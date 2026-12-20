@@ -121,6 +121,7 @@ impl State {
             if let Ok(v) = list(&acc, self, "/organization/projects", 100).await {
                 for p in items(&v, "projects") {
                     if project.is_empty() || p["$id"] == project {
+                        self.regions.remember(p).await;
                         candidates.push((p.clone(), id.to_owned()));
                     }
                 }
@@ -136,6 +137,8 @@ impl State {
                 if id.is_empty() || (!project.is_empty() && id != project) {
                     continue;
                 }
+                // Keep the ID-only candidate so /project still enriches the summary.
+                self.regions.remember(p).await;
                 candidates.push((json!({"$id":id}), org.into()));
             }
             if candidates.is_empty() && !project.is_empty() {
@@ -175,14 +178,22 @@ impl State {
             let project_id = string(&p["$id"]);
             let needs_metadata =
                 !env.is_empty() || p.as_object().is_some_and(|fields| fields.len() == 1);
-            let scoped = if enabled || !self.http || !project.is_empty() || needs_metadata {
+            let mut scoped = if enabled || !self.http || !project.is_empty() || needs_metadata {
                 Some(account.target(self, project_id, &id, env).await?)
             } else {
                 None
             };
-            let mut summary = if needs_metadata && let Some(acc) = &scoped {
+            let mut summary = if needs_metadata && let Some(acc) = &mut scoped {
                 match acc.get(self, "/project").await {
-                    Ok(doc) => compact(&api::decode_model("project_get", &doc).unwrap_or(doc)),
+                    Ok(doc) => {
+                        if self.http
+                            && doc["$id"] == project_id
+                            && let Some(region) = self.regions.remember(&doc).await
+                        {
+                            acc.route(&account.endpoint, region)?;
+                        }
+                        compact(&api::decode_model("project_get", &doc).unwrap_or(doc))
+                    }
                     Err(error) => json!({"$id":project_id,"error":error}),
                 }
             } else {

@@ -33,12 +33,20 @@ impl Hosted {
     }
 
     async fn start_with_docs(redis: Option<&str>, docs: bool) -> Self {
-        let fixture = Fixture::new().await;
+        Self::start_with_options(redis, docs, false).await
+    }
+
+    async fn start_with_options(redis: Option<&str>, docs: bool, regional: bool) -> Self {
+        let fixture = Fixture::new(regional).await;
         let port = port();
         let base = format!("http://127.0.0.1:{port}");
         let url = format!("{base}/");
         let token = fixture.token("a", &url, 120);
         let mut cmd = server(&fixture.endpoint);
+        if regional {
+            // Route regional hosts to wiremock even on systems without wildcard localhost DNS.
+            cmd.env("http_proxy", fixture.endpoint.strip_suffix("/v1").unwrap());
+        }
         cmd.args(["--transport", "http"])
             .env("HOST", "127.0.0.1")
             .env("PORT", port.to_string())
@@ -808,5 +816,158 @@ async fn focused_project_fallback_and_hosted_error_reporting() {
     host.fixture
         .check_metrics(&["appwrite_4xx", "appwrite_5xx"], &host.token)
         .await;
+    host.stop().await;
+}
+
+#[tokio::test]
+async fn regional_context() {
+    let mut host = Hosted::start_with_options(None, false, true).await;
+    for id in ["north", "west", "late"] {
+        let reply = host
+            .call(
+                &host.token,
+                "appwrite_get_context",
+                json!({"project_id":id}),
+            )
+            .await;
+        let data: V = serde_json::from_str(text(&reply)).unwrap();
+        assert_eq!(data["connection"]["endpoint"], host.fixture.endpoint);
+        assert!(
+            data["account"]["error"]
+                .as_str()
+                .unwrap()
+                .contains("general_unauthorized_scope")
+        );
+        let project = &data["projects"][0];
+        assert_eq!(project["$id"], id);
+        let services = project["services"].as_object().unwrap();
+        assert_eq!(services.len(), 8);
+        for (service, value) in services {
+            assert_eq!(value["total"], 0, "{id} {service}: {value}");
+        }
+    }
+    let requests = host.fixture.requests().await;
+    for id in ["north", "west", "late"] {
+        let scoped: Vec<_> = requests
+            .iter()
+            .filter(|r| {
+                r.headers.get("x-appwrite-project").is_some_and(|p| p == id)
+                    && r.url.path() != "/v1/project"
+            })
+            .collect();
+        let mut paths: Vec<_> = scoped.iter().map(|r| r.url.path()).collect();
+        paths.sort();
+        assert_eq!(
+            paths,
+            [
+                "/v1/analytics/properties",
+                "/v1/functions",
+                "/v1/messaging/messages",
+                "/v1/project/environments",
+                "/v1/sites",
+                "/v1/storage/buckets",
+                "/v1/tablesdb",
+                "/v1/teams",
+                "/v1/users"
+            ]
+        );
+        for r in scoped {
+            assert!(
+                r.headers["host"]
+                    .to_str()
+                    .unwrap()
+                    .starts_with("nyc.localhost:")
+            );
+            assert_eq!(r.headers["x-appwrite-mode"], "admin");
+            assert!(r.headers["authorization"] == format!("Bearer {}", host.token));
+        }
+    }
+    assert!(
+        !requests
+            .iter()
+            .any(|r| matches!(r.url.path(), "/v1/projects/north" | "/v1/projects/west"))
+    );
+    host.stop().await;
+}
+
+#[tokio::test]
+async fn regional_direct_calls() {
+    let mut host = Hosted::start_with_options(None, false, true).await;
+    let other = host.fixture.token("b", &host.url, 120);
+    let read = |id: &str| json!({"tool_name":"storage_list_buckets","project_id":id,"environment_id":"qa"});
+    let (nyc, fra) = tokio::join!(
+        host.call(&host.token, "appwrite_call_tool", read("north")),
+        host.call(&other, "appwrite_call_tool", read("east"))
+    );
+    for reply in [nyc, fra] {
+        assert_eq!(serde_json::from_str::<V>(text(&reply)).unwrap()["total"], 0);
+    }
+    // A different caller reuses the region, never the first caller's identity.
+    let write = json!({
+        "tool_name":"sites_create","project_id":"north","environment_id":"qa",
+        "confirm_write":true,"reason":"Create test site",
+        "arguments":{"site_id":"unique()","name":"Shop","framework":"other",
+            "build_runtime":"node-22","analytics":false}
+    });
+    host.call(&other, "appwrite_call_write_tool", write).await;
+    let requests = host.fixture.requests().await;
+    let mut calls = Vec::new();
+    let mut pages = 0;
+    for r in &requests {
+        let hostname = r.headers["host"]
+            .to_str()
+            .unwrap()
+            .split(':')
+            .next()
+            .unwrap();
+        match r.url.path() {
+            "/v1/oauth2/console/projects" => {
+                pages += 1;
+                assert_eq!(hostname, "localhost");
+                assert_eq!(r.headers["x-appwrite-project"], "console");
+                assert!(!r.headers.contains_key("x-appwrite-environment"));
+            }
+            "/v1/storage/buckets" | "/v1/sites" => {
+                let project = r.headers["x-appwrite-project"].to_str().unwrap();
+                let write = r.method == "POST";
+                let token = if project == "east" || write {
+                    &other
+                } else {
+                    &host.token
+                };
+                assert!(r.headers["authorization"] == format!("Bearer {token}"));
+                assert_eq!(r.headers["x-appwrite-mode"], "admin");
+                assert_eq!(r.headers["x-appwrite-environment"], "qa");
+                calls.push((project, hostname, write));
+            }
+            _ => {}
+        }
+    }
+    calls.sort();
+    assert_eq!(
+        calls,
+        [
+            ("east", "fra.localhost", false),
+            ("north", "nyc.localhost", false),
+            ("north", "nyc.localhost", true)
+        ]
+    );
+    assert_eq!(pages, 3); // NYC on page one, FRA on page two, no lookup on the write.
+    for id in ["base", "invalid"] {
+        host.call(&other, "appwrite_call_tool", read(id)).await;
+        let requests = host.fixture.requests().await;
+        let request = requests
+            .iter()
+            .find(|r| {
+                r.url.path() == "/v1/storage/buckets" && r.headers["x-appwrite-project"] == id
+            })
+            .unwrap();
+        assert!(
+            request.headers["host"]
+                .to_str()
+                .unwrap()
+                .starts_with("localhost:")
+        );
+    }
     host.stop().await;
 }
