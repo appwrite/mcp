@@ -13,6 +13,35 @@ type RegionSlot = Arc<Mutex<Option<(std::time::Instant, String)>>>;
 #[derive(Default)]
 pub struct Regions(Mutex<std::collections::HashMap<String, RegionSlot>>);
 impl Regions {
+    async fn slot(&self, project: &str) -> RegionSlot {
+        let mut slots = self.0.lock().await;
+        if slots.len() >= 4096
+            && !slots.contains_key(project)
+            && let Some(key) = slots.keys().next().cloned()
+        {
+            slots.remove(&key);
+        }
+        slots.entry(project.into()).or_default().clone()
+    }
+
+    fn region(doc: &V) -> Option<&str> {
+        let region = string(&doc["region"]);
+        (!region.is_empty()
+            && region.len() <= 63
+            && region.bytes().all(|c| c.is_ascii_alphanumeric()))
+        .then_some(region)
+    }
+
+    pub async fn remember<'a>(&self, doc: &'a V) -> Option<&'a str> {
+        let id = string(&doc["$id"]);
+        let region = Self::region(doc)?;
+        if id.is_empty() {
+            return None;
+        }
+        *self.slot(id).await.lock().await = Some((std::time::Instant::now(), region.into()));
+        Some(region)
+    }
+
     async fn lookup(
         &self,
         account: &Account,
@@ -20,34 +49,28 @@ impl Regions {
         project: &str,
     ) -> Result<Option<String>, String> {
         let id = segment(project)?;
-        let slot = {
-            let mut slots = self.0.lock().await;
-            if slots.len() >= 4096
-                && !slots.contains_key(project)
-                && let Some(key) = slots.keys().next().cloned()
-            {
-                slots.remove(&key);
-            }
-            slots.entry(project.into()).or_default().clone()
-        };
+        let slot = self.slot(project).await;
         let mut cached = slot.lock().await;
         if let Some((at, value)) = &*cached
             && at.elapsed().as_secs() < 300
         {
             return Ok(Some(value.clone()));
         }
-        let Ok(doc) = account.get(s, &format!("/projects/{id}")).await else {
-            return Ok(None);
+        // A grant can list its accessible projects without project.read.
+        let doc = account
+            .get(s, &format!("/projects/{id}"))
+            .await
+            .unwrap_or_default();
+        let region = if let Some(region) = Self::region(&doc) {
+            region.to_owned()
+        } else {
+            let Some(region) = account.oauth_region(s, project).await else {
+                return Ok(None);
+            };
+            region
         };
-        let region = string(&doc["region"]);
-        if region.is_empty()
-            || region.len() > 63
-            || !region.bytes().all(|c| c.is_ascii_alphanumeric())
-        {
-            return Ok(None);
-        }
-        *cached = Some((std::time::Instant::now(), region.into()));
-        Ok(Some(region.into()))
+        *cached = Some((std::time::Instant::now(), region.clone()));
+        Ok(Some(region))
     }
 }
 #[derive(Default, Clone)]
@@ -224,6 +247,50 @@ impl Account {
     pub async fn get(&self, s: &State, path: &str) -> Response {
         json_response(self.request(s, Method::GET, path)).await
     }
+    async fn oauth_region(&self, s: &State, project: &str) -> Option<String> {
+        let path = format!("/oauth2/{}/projects", self.project);
+        let mut offset = 0;
+        loop {
+            let page = self
+                .get(s, &format!("{path}?limit=100&offset={offset}"))
+                .await
+                .ok()?;
+            let projects = page["projects"].as_array()?;
+            if let Some(doc) = projects.iter().find(|doc| doc["$id"] == project) {
+                return Regions::region(doc).map(str::to_owned);
+            }
+            offset += projects.len() as u64;
+            if projects.is_empty() || offset >= page["total"].as_u64()? {
+                return None;
+            }
+        }
+    }
+
+    // Only the region label comes from discovery. Never forward a bearer to a returned URL.
+    pub fn route(&mut self, base: &str, region: &str) -> Result<(), String> {
+        if region == "default" {
+            self.endpoint = base.into();
+            return Ok(());
+        }
+        let mut url = reqwest::Url::parse(base).map_err(|_| "Invalid endpoint")?;
+        let host = url.host_str().unwrap_or_default();
+        let host = match host.split_once('.') {
+            Some((prefix, "cloud.appwrite.io"))
+                if serde_json::from_value::<appwrite_console::enums::Region>(json!(prefix))
+                    .is_ok() =>
+            {
+                "cloud.appwrite.io"
+            }
+            _ => host,
+        };
+        if !host.starts_with(&format!("{region}.")) {
+            url.set_host(Some(&format!("{region}.{host}")))
+                .map_err(|_| "Invalid region")?;
+        }
+        self.endpoint = url.to_string();
+        Ok(())
+    }
+
     pub async fn target(
         &self,
         s: &State,
@@ -237,19 +304,8 @@ impl Account {
                 return Err("environment_id requires project_id: pass the ID of the project the environment belongs to as project_id.".into());
             }
             if !project.is_empty() {
-                if let Some(region) = s.regions.lookup(self, s, project).await?
-                    && !region.is_empty()
-                    && region != "default"
-                    && region.bytes().all(|c| c.is_ascii_alphanumeric())
-                {
-                    let mut url =
-                        reqwest::Url::parse(&self.endpoint).map_err(|_| "Invalid endpoint")?;
-                    let host = url.host_str().unwrap_or_default();
-                    if !host.starts_with(&format!("{region}.")) {
-                        url.set_host(Some(&format!("{region}.{host}")))
-                            .map_err(|_| "Invalid region")?;
-                        acc.endpoint = url.to_string();
-                    }
+                if let Some(region) = s.regions.lookup(self, s, project).await? {
+                    acc.route(&self.endpoint, &region)?;
                 }
                 acc.project = project.into();
                 acc.admin = true;
