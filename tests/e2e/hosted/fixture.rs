@@ -255,7 +255,30 @@ fn regional_api(r: &Request) -> ResponseTemplate {
         }))
     };
     let project = r.headers["x-appwrite-project"].to_str().unwrap();
-    match r.url.path() {
+    let path = r.url.path();
+    let console_only = matches!(
+        path,
+        "/v1/organizations"
+            | "/v1/domains"
+            | "/v1/projects/resource/addons"
+            | "/v1/organization/projects/resource"
+    ) || path.starts_with("/v1/oauth2/");
+    if console_only
+        && (project != "console"
+            || !r.headers["host"]
+                .to_str()
+                .unwrap()
+                .starts_with("localhost:"))
+    {
+        return ResponseTemplate::new(401).set_body_json(json!({
+            "type":"general_access_forbidden","message":"Access to this API is forbidden."
+        }));
+    }
+    match path {
+        "/v1/domains" => ok(json!({"total":0,"domains":[]})),
+        "/v1/projects/resource/addons" => ok(json!({"total":0,"addons":[]})),
+        "/v1/organization/projects/resource" if r.method == "DELETE" => ResponseTemplate::new(204),
+        "/v1/oauth2/console/organizations" => ok(json!({"total":0,"organizations":[]})),
         "/v1/account" => denied("account"),
         "/v1/organizations" => ok(json!({"teams":[{"$id":"org"}]})),
         "/v1/organization/projects" => {
@@ -290,6 +313,7 @@ fn regional_api(r: &Request) -> ResponseTemplate {
                 }));
             }
             match r.url.path() {
+                "/v1/apps" => ok(json!({"total":0,"apps":[]})),
                 "/v1/sites" if r.method == "POST" => ok(json!({"$id":"generated","name":"Shop"})),
                 "/v1/project/environments" => ok(json!({"environments":[]})),
                 "/v1/storage/buckets" => ok(json!({"total":0,"buckets":[]})),

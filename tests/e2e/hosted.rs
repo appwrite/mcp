@@ -971,3 +971,130 @@ async fn regional_direct_calls() {
     }
     host.stop().await;
 }
+
+#[tokio::test]
+async fn console_identity_with_active_project() {
+    let mut host = Hosted::start_with_options(None, false, true).await;
+    for (name, path) in [
+        ("organizations_list", "/v1/organizations"),
+        ("domains_list", "/v1/domains"),
+        ("organization_list_projects", "/v1/organization/projects"),
+        ("projects_list_addons", "/v1/projects/resource/addons"),
+        ("oauth2_list_projects", "/v1/oauth2/console/projects"),
+        (
+            "oauth2_list_organizations",
+            "/v1/oauth2/console/organizations",
+        ),
+    ] {
+        let mut args = json!({"tool_name":name});
+        let organization = matches!(name, "domains_list" | "organization_list_projects");
+        if organization {
+            args["organization_id"] = json!("org");
+        }
+        if name == "projects_list_addons" {
+            args["arguments"] = json!({"project_id":"resource"});
+        }
+        for id in ["", "north", "east"] {
+            if !id.is_empty() {
+                args["project_id"] = json!(id);
+            }
+            let start = host.fixture.requests().await.len();
+            host.call(&host.token, "appwrite_call_tool", args.clone())
+                .await;
+            let requests = host.fixture.requests().await;
+            let sent: Vec<_> = requests[start..]
+                .iter()
+                .filter(|r| r.headers.contains_key("authorization"))
+                .collect();
+            assert_eq!(sent.len(), 1, "{name} must not look up the active project");
+            let r = sent[0];
+            assert_eq!(r.url.path(), path);
+            assert_eq!(r.headers["x-appwrite-project"], "console");
+            assert!(
+                r.headers["host"]
+                    .to_str()
+                    .unwrap()
+                    .starts_with("localhost:")
+            );
+            assert!(!r.headers.contains_key("x-appwrite-mode"));
+            assert!(!r.headers.contains_key("x-appwrite-environment"));
+            assert!(r.headers["authorization"] == format!("Bearer {}", host.token));
+            if organization {
+                assert_eq!(r.headers["x-appwrite-organization"], "org");
+            }
+        }
+    }
+    // Apps also support project context despite their console catalog scope.
+    host.call(
+        &host.token,
+        "appwrite_call_tool",
+        json!({"tool_name":"apps_list","project_id":"north"}),
+    )
+    .await;
+    let requests = host.fixture.requests().await;
+    let app = requests
+        .iter()
+        .find(|r| r.url.path() == "/v1/apps")
+        .unwrap();
+    assert_eq!(app.headers["x-appwrite-project"], "north");
+    assert!(
+        app.headers["host"]
+            .to_str()
+            .unwrap()
+            .starts_with("nyc.localhost:")
+    );
+    host.stop().await;
+}
+
+#[tokio::test]
+async fn console_identity_write_approval() {
+    let mut host = Hosted::start_with_options(None, false, true).await;
+    let mut params = json!({
+        "_meta":request_meta(json!({"elicitation":{"form":{}}})),
+        "name":"appwrite_call_write_tool",
+        "arguments":{
+            "tool_name":"organization_delete_project","confirm_write":true,
+            "reason":"Remove the fixture project","organization_id":"org","project_id":"north",
+            "arguments":{"project_id":"resource"}
+        }
+    });
+    let send = |params: V| {
+        host.post("", &host.token, "tools/call")
+            .header("mcp-name", "appwrite_call_write_tool")
+            .json(&json!({"id":1,"jsonrpc":"2.0","method":"tools/call","params":params}))
+            .send()
+    };
+    let mut invalid = params.clone();
+    invalid["arguments"]["environment_id"] = json!("qa");
+    let refused: V = send(invalid).await.unwrap().json().await.unwrap();
+    assert_eq!(refused["result"]["isError"], true, "{refused}");
+    assert!(text(&refused["result"]).contains("environment_id"));
+    let offer = result(send(params.clone()).await.unwrap()).await;
+    let message = offer["inputRequests"]["confirm"]["params"]["message"]
+        .as_str()
+        .unwrap();
+    assert!(message.contains("Organization: org") && message.contains("resource"));
+    assert!(!message.contains("north"));
+    assert!(
+        !host
+            .fixture
+            .requests()
+            .await
+            .iter()
+            .any(|r| r.headers.contains_key("authorization"))
+    );
+    params["inputResponses"] = json!({"confirm":{"action":"accept","content":{}}});
+    result(send(params).await.unwrap()).await;
+    let requests = host.fixture.requests().await;
+    let sent: Vec<_> = requests
+        .iter()
+        .filter(|r| r.headers.contains_key("authorization"))
+        .collect();
+    assert_eq!(sent.len(), 1);
+    let r = sent[0];
+    assert_eq!(r.method, "DELETE");
+    assert_eq!(r.url.path(), "/v1/organization/projects/resource");
+    assert_eq!(r.headers["x-appwrite-project"], "console");
+    assert_eq!(r.headers["x-appwrite-organization"], "org");
+    host.stop().await;
+}
