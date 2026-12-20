@@ -36,6 +36,27 @@ pub struct Route {
     body: Vec<String>,
     tokens: Vec<String>,
 }
+
+impl Route {
+    /// These management routes act on console records. Other console-scoped
+    /// tools, such as Apps, can also act within a project.
+    pub fn requires_console_project(&self) -> bool {
+        match self.scope.as_str() {
+            "organization" => true,
+            "console" => {
+                matches!(
+                    self.path.split('/').nth(1),
+                    Some("organizations" | "projects")
+                ) || matches!(
+                    self.name.as_str(),
+                    "oauth2_list_projects" | "oauth2_list_organizations"
+                )
+            }
+            _ => false,
+        }
+    }
+}
+
 pub struct Index {
     pub catalog: String,
     routes: Vec<Route>,

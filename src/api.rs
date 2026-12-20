@@ -425,12 +425,19 @@ pub fn approval(ctx: &Ctx, params: &V, message: String) -> Result<Option<V>, Str
         _ => Err("The user did not approve this change, so it was not made. Do not retry it unless they ask again.".into())
     }
 }
-fn approval_message(r: &Route, a: &V, raw: &V, why: Option<&str>) -> String {
+fn approval_message(
+    r: &Route,
+    org: &str,
+    project: &str,
+    environment: &str,
+    raw: &V,
+    why: Option<&str>,
+) -> String {
     let mut msg = format!("Allow {}?", r.name);
     for (label, val) in [
-        ("Organization", string(arg(a, "organization_id"))),
-        ("Project", string(arg(a, "project_id"))),
-        ("Environment", string(arg(a, "environment_id"))),
+        ("Organization", org),
+        ("Project", project),
+        ("Environment", environment),
     ] {
         if !val.is_empty() {
             msg.push_str(&format!("\n{label}: {val}"));
@@ -819,9 +826,18 @@ impl State {
             )));
         }
         let why = call.reason(a, r).map_err(OperatorError::Confirmation)?;
-        let project = string(arg(a, "project_id"));
         let org = string(arg(a, "organization_id"));
         let environment = string(arg(a, "environment_id"));
+        // Resolve the target once for approval and dispatch. A nested
+        // arguments.project_id still identifies the resource in the path.
+        let project = if self.http && r.requires_console_project() {
+            if !environment.is_empty() {
+                return Err(format!("Tool {name} does not support environment_id.").into());
+            }
+            ""
+        } else {
+            string(arg(a, "project_id"))
+        };
         let raw = arguments(a)?;
         if self.http {
             for (scope, id) in [("project", project), ("organization", org)] {
@@ -835,7 +851,7 @@ impl State {
         }
         let mut values = prepare(r, &raw)?;
         if write && r.approval {
-            let msg = approval_message(r, a, &values, why);
+            let msg = approval_message(r, org, project, environment, &values, why);
             if let Some(form) = approval(ctx, params, msg).map_err(OperatorError::Confirmation)? {
                 return Ok(Execution::Protocol(form));
             }
