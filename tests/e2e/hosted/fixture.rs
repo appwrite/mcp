@@ -18,7 +18,7 @@ pub struct Fixture {
 }
 
 impl Fixture {
-    pub async fn new() -> Self {
+    pub async fn new(regional: bool) -> Self {
         let api = MockServer::start().await;
         let endpoint = format!("{}/v1", api.uri().replace("127.0.0.1", "localhost"));
         // Appwrite Cloud names the serving region's host as issuer, not the endpoint's.
@@ -46,6 +46,7 @@ impl Fixture {
                 ok(json!({"data":[{"embedding":embedding}]}))
             }
             p if p.starts_with("/v1/console/scopes/") => ok(json!({"scopes":[]})),
+            _ if regional && r.headers.contains_key("authorization") => regional_api(r),
             p if p.starts_with("/v1/projects/") => ok(json!({"region":"default"})),
             "/v1/account" => ok(json!({"$id":"caller",
                 "paymentMethods":[{"$id":"card","clientSecret":"fixture-only"}]})),
@@ -244,5 +245,56 @@ fn files(path: &str) -> ResponseTemplate {
             ResponseTemplate::new(200).set_body_raw(b"RIFF0000WEBP".to_vec(), "image/webp")
         }
         _ => ResponseTemplate::new(404),
+    }
+}
+
+fn regional_api(r: &Request) -> ResponseTemplate {
+    let denied = |scope: &str| {
+        ResponseTemplate::new(401).set_body_json(json!({
+            "type":"general_unauthorized_scope", "message":scope
+        }))
+    };
+    let project = r.headers["x-appwrite-project"].to_str().unwrap();
+    match r.url.path() {
+        "/v1/account" => denied("account"),
+        "/v1/organizations" => ok(json!({"teams":[{"$id":"org"}]})),
+        "/v1/organization/projects" => {
+            ok(json!({"projects":[{"$id":"west","name":"West","region":"nyc"}]}))
+        }
+        "/v1/oauth2/console/projects" => {
+            let second = r.url.query_pairs().any(|(k, v)| k == "offset" && v == "2");
+            let projects = if second {
+                json!([{"$id":"east","region":"fra"},{"$id":"invalid","region":"bad.host"},{"$id":"base","region":"default"}])
+            } else {
+                json!([{"$id":"east-copy","region":"nyc"},{"$id":"north","region":"nyc","endpoint":"https://ignored.invalid/v1"}])
+            };
+            ok(json!({"total":5,"projects":projects}))
+        }
+        p if p.starts_with("/v1/projects/") => denied("project.read"),
+        "/v1/project" if project == "late" => {
+            ok(json!({"$id":"late","name":"Late","region":"nyc"}))
+        }
+        "/v1/project" => denied("project.read"),
+        "/v1/storage/buckets" if matches!(project, "base" | "invalid") => {
+            ok(json!({"total":0,"buckets":[]}))
+        }
+        _ => {
+            let region = if project == "east" { "fra" } else { "nyc" };
+            if !r.headers["host"]
+                .to_str()
+                .unwrap()
+                .starts_with(&format!("{region}.localhost:"))
+            {
+                return ResponseTemplate::new(401).set_body_json(json!({
+                    "type":"general_access_forbidden","message":"Project is not accessible in this region. Please make sure you are using the correct endpoint"
+                }));
+            }
+            match r.url.path() {
+                "/v1/sites" if r.method == "POST" => ok(json!({"$id":"generated","name":"Shop"})),
+                "/v1/project/environments" => ok(json!({"environments":[]})),
+                "/v1/storage/buckets" => ok(json!({"total":0,"buckets":[]})),
+                _ => ok(json!({"total":0})),
+            }
+        }
     }
 }
