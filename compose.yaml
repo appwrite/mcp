@@ -33,7 +33,7 @@ services:
   # Carries push events between replicas, as in the cluster;
   # any Redis-protocol server works. See docs/events.md.
   dragonfly:
-    image: docker.dragonflydb.io/dragonflydb/dragonfly:v2.2.0
+    image: docker.dragonflydb.io/dragonflydb/dragonfly:v2.2.1
     command: ["dragonfly", "--logtostderr", "--dbfilename=", "--proactor_threads=2"]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
