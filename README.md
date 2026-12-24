@@ -33,6 +33,7 @@ claude mcp add appwrite-zero -- uvx mcp-server-appwrite
 
 [![Install in Cursor](https://cursor.com/deeplink/mcp-install-dark.svg)](https://cursor.com/en/install-mcp?name=appwrite-zero&config=eyJjb21tYW5kIjoidXZ4IiwiYXJncyI6WyJtY3Atc2VydmVyLWFwcHdyaXRlIl19)
 [![Install in VS Code](https://img.shields.io/badge/VS_Code-Install_server-0098FF?logo=visualstudiocode&logoColor=white)](https://vscode.dev/redirect?url=vscode%3Amcp%2Finstall%3F%257B%2522name%2522%253A%2522appwrite-zero%2522%252C%2522command%2522%253A%2522uvx%2522%252C%2522args%2522%253A%255B%2522mcp-server-appwrite%2522%255D%257D)
+[![Add to Kiro](https://kiro.dev/images/add-to-kiro.svg)](https://kiro.dev/launch/mcp/add?name=appwrite-zero&config=%7B%22command%22%3A%22uvx%22%2C%22args%22%3A%5B%22mcp-server-appwrite%22%5D%7D)
 
 Other clients take the same command:
 
@@ -291,6 +292,28 @@ Go to **Settings → Agents → MCP servers → + Add**, choose the URL-based
 server type, and enter `https://mcp.appwrite.io/`.
 
 Warp opens a browser window to authenticate on first connect.
+
+</details>
+
+<details>
+<summary><b>Kiro</b></summary>
+
+[![Add to Kiro](https://kiro.dev/images/add-to-kiro.svg)](https://kiro.dev/launch/mcp/add?name=appwrite&config=%7B%22url%22%3A%22https%3A%2F%2Fmcp.appwrite.io%2F%22%7D)
+
+Or edit `~/.kiro/settings/mcp.json` (global) or `.kiro/settings/mcp.json`
+(workspace):
+
+```json
+{
+  "mcpServers": {
+    "appwrite": {
+      "url": "https://mcp.appwrite.io/"
+    }
+  }
+}
+```
+
+Kiro opens a browser window to authenticate on first connect.
 
 </details>
 
