@@ -210,6 +210,32 @@ async fn large_result_and_accepted_writes() {
     let content: V = serde_json::from_str(stored["contents"][0]["text"].as_str().unwrap()).unwrap();
     let data: V = serde_json::from_str(content[0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(data["buckets"].as_array().unwrap().len(), 80);
+    // A second large result from the same tool must not reuse the first
+    // resource's name: clients that derive tool names from resource names
+    // drop both entries when two resources share a name.
+    let second = session
+        .call("call_tool", json!({"tool_name":"storage_list_buckets"}))
+        .await;
+    assert!(text(&second).contains("stored at "), "{}", text(&second));
+    let listed = session.request("resources/list", json!({})).await;
+    let stored_names: Vec<&str> = listed["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| {
+            r["uri"]
+                .as_str()
+                .is_some_and(|u| u.starts_with("appwrite://operator/results/"))
+        })
+        .map(|r| r["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(stored_names.len(), 2, "{listed}");
+    let unique: std::collections::HashSet<&str> = stored_names.iter().copied().collect();
+    assert_eq!(
+        unique.len(),
+        stored_names.len(),
+        "stored result names collide: {stored_names:?}"
+    );
 
     let create = |id: &str| {
         json!({"tool_name":"storage_create_bucket","confirm_write":true,
