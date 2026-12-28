@@ -122,9 +122,9 @@ impl Zero {
         if self.failures >= 2 {
             return Err("Creating an Appwrite Zero project failed twice. Stop retrying and sign up or try in a new session later.".into());
         }
-        let mut base = s.account.endpoint.clone();
+        let base = s.account.endpoint.clone();
+        let mut body = json!({"source":"mcp"});
         if !a["region"].is_null() {
-            let region = string(&a["region"]);
             if serde_json::from_value::<appwrite_console::enums::Region>(a["region"].clone())
                 .is_err()
             {
@@ -133,9 +133,8 @@ impl Zero {
             if base != "https://cloud.appwrite.io/v1" {
                 return Err("Omit region: it works only with the Appwrite Cloud endpoint.".into());
             }
-            base = format!("https://{region}.cloud.appwrite.io/v1");
+            body["region"] = a["region"].clone();
         }
-        let mut body = json!({"source":"mcp"});
         if !string(&a["name"]).trim().is_empty() {
             body["name"] = json!(string(&a["name"]).trim());
         }
