@@ -44,6 +44,8 @@ jobs:
         run: cargo fmt --check
       - name: Run Clippy with warnings as errors
         run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Run Clippy on the build the wheels ship
+        run: cargo clippy --locked --no-default-features --bin mcp-server-appwrite -- -D warnings
 
       - name: Install Redis for the push test
         run: sudo apt-get update && sudo apt-get install -y redis-server

@@ -11,7 +11,7 @@ pub struct Docs {
     client: reqwest::Client,
     key: String,
     endpoint: String,
-    index: Arc<Index>,
+    index: tokio::sync::OnceCell<Arc<Index>>,
     min: f32,
     limit: usize,
 }
@@ -45,10 +45,8 @@ fn numbers<T>(
         .collect())
 }
 impl Index {
-    fn load() -> Result<Self, ErrBox> {
-        let mut zip = zip::ZipArchive::new(Cursor::new(
-            include_bytes!("mcp_server_appwrite/data/docs_index.npz").as_slice(),
-        ))?;
+    fn parse(bytes: &[u8]) -> Result<Self, ErrBox> {
+        let mut zip = zip::ZipArchive::new(Cursor::new(bytes))?;
         let mut read = |name: &str| -> Result<Vec<u8>, ErrBox> {
             let mut buf = Vec::new();
             zip.by_name(name)?.read_to_end(&mut buf)?;
@@ -124,6 +122,12 @@ impl Docs {
         if key.is_empty() {
             return Ok(None);
         }
+        #[cfg(feature = "embedded-docs")]
+        let index = tokio::sync::OnceCell::new_with(Some(Arc::new(Index::parse(include_bytes!(
+            "mcp_server_appwrite/data/docs_index.npz"
+        ))?)));
+        #[cfg(not(feature = "embedded-docs"))]
+        let index = tokio::sync::OnceCell::new();
         let base =
             env::var("OPENAI_BASE_URL").unwrap_or_else(|_| "https://api.openai.com/v1".into());
         Ok(Some(Self {
@@ -133,7 +137,7 @@ impl Docs {
                 .timeout(std::time::Duration::from_secs(60))
                 .build()?,
             endpoint: format!("{}/embeddings", base.trim_end_matches('/')),
-            index: Arc::new(Index::load()?),
+            index,
             limit: env::var("DOCS_SEARCH_LIMIT")
                 .unwrap_or_else(|_| "5".into())
                 .parse()?,
@@ -141,6 +145,29 @@ impl Docs {
                 .unwrap_or_else(|_| "0.25".into())
                 .parse()?,
         }))
+    }
+    /// Wheels leave the index out: it was most of their size, and few local servers search the docs.
+    async fn download(&self) -> Result<Arc<Index>, String> {
+        let failure = "Documentation index download failed. Check outbound connectivity to raw.githubusercontent.com, then retry.";
+        let tag = option_env!("PACKAGE_VERSION").map_or("main".into(), |v| format!("v{v}"));
+        let bytes = self
+            .client
+            .get(format!("https://raw.githubusercontent.com/appwrite/mcp/{tag}/src/mcp_server_appwrite/data/docs_index.npz"))
+            .timeout(std::time::Duration::from_secs(300))
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .map_err(|_| failure)?
+            .bytes()
+            .await
+            .map_err(|_| failure)?;
+        tokio::task::spawn_blocking(move || {
+            Index::parse(&bytes)
+                .map(Arc::new)
+                .map_err(|e| e.to_string())
+        })
+        .await
+        .map_err(|_| failure)?
     }
     pub async fn find(&self, a: &V) -> Response {
         let q = a["query"].as_str().ok_or("query must be a string.")?;
@@ -152,6 +179,11 @@ impl Docs {
             return Err("query must be at least 3 characters long.".into());
         }
         let limit = catalog::limit(&a["limit"], self.limit, 10)?;
+        let idx = self
+            .index
+            .get_or_try_init(|| self.download())
+            .await?
+            .clone();
         let failure = "Documentation search embedding request failed. Check OPENAI_API_KEY and outbound connectivity to OpenAI.";
         let mut body: V = self
             .client
@@ -173,7 +205,6 @@ impl Docs {
                 .take(),
         )
         .map_err(|_| failure)?;
-        let idx = self.index.clone();
         let min = self.min;
         let results = tokio::task::spawn_blocking(move || idx.rank(vector, min, limit))
             .await
