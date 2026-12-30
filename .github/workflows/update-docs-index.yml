@@ -97,9 +97,9 @@ jobs:
 
       # Events created with GITHUB_TOKEN do not start other workflows, so dispatch
       # production explicitly for the newly created release tag. The package is
-      # not published: each upload adds about 80 MB of index to PyPI, and a daily
-      # one filled the project's 10 GB limit. PyPI gets the current index with
-      # the next release a person cuts.
+      # not published: daily uploads filled the project's 10 GB limit on PyPI.
+      # Installed packages get the current index with the next release a person
+      # cuts.
       - name: Deploy release
         if: steps.commit.outputs.changed == 'true'
         env:

@@ -5,6 +5,11 @@ edition = "2024"
 publish = false
 default-run = "mcp-server-appwrite"
 
+[features]
+default = ["embedded-docs"]
+# Off in the published wheels, which download the documentation index instead.
+embedded-docs = []
+
 [[bin]]
 name = "mcp-server-appwrite"
 path = "src/main.rs"

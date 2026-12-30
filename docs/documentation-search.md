@@ -5,9 +5,11 @@
 model, ranks chunks locally by cosine similarity and returns the full content
 of matching pages.
 
-The [search implementation](../src/docs.rs) embeds the committed index
-(`src/mcp_server_appwrite/data/docs_index.npz`) in the server binary at build
-time. Set `OPENAI_API_KEY` at startup to enable search. Without it, the server
+The [search implementation](../src/docs.rs) uses the committed index
+(`src/mcp_server_appwrite/data/docs_index.npz`). The Docker image and default
+Cargo builds embed it. The PyPI wheels leave it out to stay small: the first
+search downloads the index of the same release from `raw.githubusercontent.com`
+(about 42 MB) and keeps it in memory until the server stops. Set `OPENAI_API_KEY` at startup to enable search. Without it, the server
 omits the tool and both HTTP routes below.
 
 ## Runtime configuration
