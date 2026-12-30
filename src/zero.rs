@@ -25,6 +25,39 @@ fn remaining(m: &V) -> Option<i64> {
         .ok()
         .map(|d| (d.with_timezone(&Utc) - Utc::now()).num_seconds())
 }
+/// The Cloud region closest to the caller. Toronto serves Canada and nobody else, as in the CLI.
+fn nearest(locale: &V) -> Option<&'static str> {
+    if locale["countryCode"] == "CA" {
+        return Some("tor");
+    }
+    let vector = |latitude: f64, longitude: f64| {
+        let (latitude, longitude) = (latitude.to_radians(), longitude.to_radians());
+        [
+            latitude.cos() * longitude.cos(),
+            latitude.cos() * longitude.sin(),
+            latitude.sin(),
+        ]
+    };
+    let caller = vector(locale["latitude"].as_f64()?, locale["longitude"].as_f64()?);
+    [
+        ("fra", 50.11, 8.68),
+        ("nyc", 40.71, -74.01),
+        ("sfo", 37.77, -122.42),
+        ("sgp", 1.35, 103.82),
+        ("syd", -33.87, 151.21),
+    ]
+    .into_iter()
+    .map(|(region, latitude, longitude)| {
+        let closeness: f64 = vector(latitude, longitude)
+            .iter()
+            .zip(caller)
+            .map(|(a, b)| a * b)
+            .sum();
+        (region, closeness)
+    })
+    .max_by(|a, b| a.1.total_cmp(&b.1))
+    .map(|(region, _)| region)
+}
 fn structured(v: V) -> V {
     let mut result = ok(pretty(&v));
     result["structuredContent"] = v;
@@ -122,20 +155,37 @@ impl Zero {
         if self.failures >= 2 {
             return Err("Creating an Appwrite Zero project failed twice. Stop retrying and sign up or try in a new session later.".into());
         }
-        let mut base = s.account.endpoint.clone();
+        let base = s.account.endpoint.clone();
+        let console = Account {
+            project: "console".into(),
+            endpoint: base.clone(),
+            ..Default::default()
+        };
+        let cloud = base == "https://cloud.appwrite.io/v1";
+        let mut body = json!({"source":"mcp"});
         if !a["region"].is_null() {
-            let region = string(&a["region"]);
             if serde_json::from_value::<appwrite_console::enums::Region>(a["region"].clone())
                 .is_err()
             {
                 return Err("Unknown region.".into());
             }
-            if base != "https://cloud.appwrite.io/v1" {
+            if !cloud {
                 return Err("Omit region: it works only with the Appwrite Cloud endpoint.".into());
             }
-            base = format!("https://{region}.cloud.appwrite.io/v1");
+            body["region"] = a["region"].clone();
+        } else if cloud {
+            // Without an answer the API picks the region.
+            let locale = api::json_response(
+                console
+                    .request(s, reqwest::Method::GET, "/locale")
+                    .timeout(std::time::Duration::from_secs(5)),
+            )
+            .await
+            .unwrap_or_default();
+            if let Some(region) = nearest(&locale) {
+                body["region"] = json!(region);
+            }
         }
-        let mut body = json!({"source":"mcp"});
         if !string(&a["name"]).trim().is_empty() {
             body["name"] = json!(string(&a["name"]).trim());
         }
@@ -147,13 +197,9 @@ impl Zero {
             .map_err(|_| "Cannot resolve local Zero links.")?;
         self.failures += 1;
         let mut m = api::json_response(
-            Account {
-                project: "console".into(),
-                endpoint: base.clone(),
-                ..Default::default()
-            }
-            .request(s, reqwest::Method::POST, "/zero")
-            .json(&body),
+            console
+                .request(s, reqwest::Method::POST, "/zero")
+                .json(&body),
         )
         .await?;
         if ["$id", "projectId", "secret", "apiKey"]
