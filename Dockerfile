@@ -1,4 +1,4 @@
-FROM rust:1.100-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d AS build
+FROM rust:1.101-bookworm@sha256:2c873f08f668851095c2df73442a1a3097ba696d5a3ad46b05b52b69cf6b2e19 AS build
 WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
 COPY generated generated
