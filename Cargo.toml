@@ -34,7 +34,7 @@ regex = {version="1"}
 jsonwebtoken = {version="10",features=["aws_lc_rs"]}
 zip = {version="9",default-features=false,features=["deflate"]}
 percent-encoding = {version="2"}
-rmcp = { version = "=3.13.0", default-features = false, features = ["server", "transport-io", "transport-streamable-http-server"] }
+rmcp = { version = "=3.17.0", default-features = false, features = ["server", "transport-io", "transport-streamable-http-server"] }
 tokio = { version = "1", features = ["rt-multi-thread","macros","sync","fs","signal","time"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 serde = {version="1",features=["derive"]}
